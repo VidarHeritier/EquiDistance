@@ -19,6 +19,35 @@ import { fetchWikipediaSummary } from './services/wikipedia.js';
 import { exportToKML, exportToGPX, downloadFile } from './services/exporter.js';
 
 /**
+ * Escapes HTML special characters to prevent XSS when inserting into innerHTML
+ */
+function escapeHtml(value) {
+  if (value === null || value === undefined) return '';
+  return String(value).replace(/[&<>"']/g, (ch) => {
+    switch (ch) {
+      case '&': return '&amp;';
+      case '<': return '&lt;';
+      case '>': return '&gt;';
+      case '"': return '&quot;';
+      case '\'': return '&#39;';
+      default: return ch;
+    }
+  });
+}
+
+/**
+ * Unbiased Fisher-Yates shuffle returning a new array
+ */
+function shuffleArray(items) {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+/**
  * Generates 4 diverse random preset options at each reload of the page
  * Exactly 2 options with 2 cities, and 2 options with 3 cities
  */
@@ -26,7 +55,7 @@ function generateRandomPresetOptions() {
   if (!MAJOR_CITIES || MAJOR_CITIES.length < 10) return [];
 
   const pickGroup = (pool, count, minKm) => {
-    const shuffled = [...pool].sort(() => 0.5 - Math.random());
+    const shuffled = shuffleArray(pool);
     const picked = [];
     for (const city of shuffled) {
       const ok = picked.every(p => haversineDistance(p.lat, p.lon, city.lat, city.lon, 'km') >= minKm);
@@ -110,9 +139,9 @@ class AppController {
     this.locations = this.dynamicPresets.length > 0
       ? this.dynamicPresets[0].cities.map(c => ({ ...c }))
       : [
-          { name: "Bergen", country: "Norway", lat: 60.3913, lon: 5.3221 },
-          { name: "Oslo", country: "Norway", lat: 59.9139, lon: 10.7522 }
-        ];
+        { name: "Bergen", country: "Norway", lat: 60.3913, lon: 5.3221 },
+        { name: "Oslo", country: "Norway", lat: 59.9139, lon: 10.7522 }
+      ];
 
     this.unit = 'km';
     this.distance = 2500;
@@ -132,19 +161,27 @@ class AppController {
     this.isCinematicMode = false;
     this.hoveredWpName = null;
     this.toastTimer = null;
+    this.hasUrlDistance = false;
+    this.waypointWikiObserver = null;
 
     this.readUrlHash();
 
     this.initDOM();
+    this.syncUnitUI();
     this.renderDynamicPresets();
     this.initGlobe();
     this.initEvents();
     this.recalculate();
-    this.solveAutoEquidistant();
+    if (!this.hasUrlDistance) {
+      this.solveAutoEquidistant();
+    }
 
     if (this.isDayNightActive) {
       this.globe.setDayNightMode(true);
       if (this.btnToggleDayNight) this.btnToggleDayNight.classList.add('active');
+    }
+    if (this.isVoronoiActive && this.locations.length >= 3 && this.btnToggleVoronoi) {
+      this.btnToggleVoronoi.classList.add('active');
     }
   }
 
@@ -234,7 +271,6 @@ class AppController {
     this.modalExportDropdownWrap = document.getElementById('modal-export-dropdown-wrap');
     this.btnModalExportToggle = document.getElementById('btn-modal-export-toggle');
     this.modalExportMenu = document.getElementById('modal-export-menu');
-    this.btnRandomCities = document.getElementById('btn-random-cities');
 
     // Tooltip interaction state
     this.isMouseOverTooltip = false;
@@ -394,15 +430,19 @@ class AppController {
     if (this.btnShareLink) {
       this.btnShareLink.addEventListener('click', () => {
         this.updateUrlHash();
-        navigator.clipboard.writeText(window.location.href).then(() => {
-          this.showToast('✓ Shareable permalink copied to clipboard!');
-        }).catch(() => {
-          prompt('Shareable URL:', window.location.href);
-        });
+        if (navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(window.location.href).then(() => {
+            this.showToast('✓ Shareable permalink copied to clipboard!');
+          }).catch(() => {
+            this.showToast('Copy the URL from your browser address bar to share.');
+          });
+        } else {
+          this.showToast('Copy the URL from your browser address bar to share.');
+        }
       });
     }
 
-    // Cinematic View Mode
+    // Cinematic View Mode & Global Keyboard Shortcuts
     if (this.btnCinematicMode) {
       this.btnCinematicMode.addEventListener('click', () => this.toggleCinematicMode());
     }
@@ -410,13 +450,25 @@ class AppController {
       this.cinematicExitBadge.addEventListener('click', () => this.toggleCinematicMode(false));
     }
     document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (this.waypointsModal && !this.waypointsModal.classList.contains('hidden')) {
+          this.waypointsModal.classList.add('hidden');
+          return;
+        }
+        if (this.infoModal && !this.infoModal.classList.contains('hidden')) {
+          this.infoModal.classList.add('hidden');
+          return;
+        }
+        if (this.isCinematicMode) {
+          this.toggleCinematicMode(false);
+          return;
+        }
+      }
       if (['input', 'textarea'].includes((document.activeElement?.tagName || '').toLowerCase())) {
         return;
       }
       if (e.key === 'c' || e.key === 'C' || e.key === 'h' || e.key === 'H') {
         this.toggleCinematicMode();
-      } else if (e.key === 'Escape' && this.isCinematicMode) {
-        this.toggleCinematicMode(false);
       }
     });
 
@@ -518,33 +570,55 @@ class AppController {
       }
     });
 
-    // Clear Cities
+    // Clear Cities (non-blocking 2-step confirmation)
+    let clearConfirmTimer = null;
     this.btnClearCities.addEventListener('click', () => {
-      if (confirm('Clear all locations?')) {
+      if (this.btnClearCities.dataset.confirming === '1') {
+        clearTimeout(clearConfirmTimer);
+        this.btnClearCities.dataset.confirming = '';
+        this.btnClearCities.textContent = 'Clear';
         this.locations = [];
         this.renderCitiesList();
         this.recalculate();
+        this.showToast('All locations cleared');
+      } else {
+        this.btnClearCities.dataset.confirming = '1';
+        this.btnClearCities.textContent = 'Confirm?';
+        clearConfirmTimer = setTimeout(() => {
+          this.btnClearCities.dataset.confirming = '';
+          this.btnClearCities.textContent = 'Clear';
+        }, 3000);
       }
     });
 
-    // Distance Slider & Input
+    // Distance Slider & Input (defer reverse-geocoding until slider settles)
+    let sliderGeocodeTimer = null;
+    const scheduleGeocodeRefresh = () => {
+      clearTimeout(sliderGeocodeTimer);
+      sliderGeocodeTimer = setTimeout(() => {
+        this.renderMatchingList(false);
+      }, 350);
+    };
+
     this.distanceSlider.addEventListener('input', (e) => {
       this.distance = parseFloat(e.target.value);
       this.distanceNumericInput.value = Math.round(this.distance);
       this.updateDistanceDisplay();
       this.globe.updateDistanceRings(this.distance, this.unit);
-      this.recalculateCandidatesOnly();
+      this.recalculateCandidatesOnly(true);
+      scheduleGeocodeRefresh();
     });
 
     this.distanceNumericInput.addEventListener('change', (e) => {
       let val = parseFloat(e.target.value);
+      if (isNaN(val)) return;
       const maxDist = Math.PI * EARTH_RADIUS[this.unit];
       val = Math.max(50, Math.min(maxDist, val));
       this.distance = val;
       this.distanceSlider.value = val;
       this.updateDistanceDisplay();
       this.globe.updateDistanceRings(this.distance, this.unit);
-      this.recalculateCandidatesOnly();
+      this.recalculateCandidatesOnly(false);
     });
 
     // Quick Radii Preset Buttons
@@ -557,15 +631,16 @@ class AppController {
         this.distanceNumericInput.value = this.distance;
         this.updateDistanceDisplay();
         this.globe.updateDistanceRings(this.distance, this.unit);
-        this.recalculateCandidatesOnly();
+        this.recalculateCandidatesOnly(false);
       });
     });
 
     // Tolerance Slider
     this.toleranceSlider.addEventListener('input', (e) => {
       this.tolerance = parseFloat(e.target.value);
-      this.toleranceVal.textContent = `± ${this.tolerance} ${this.unit}`;
-      this.recalculateCandidatesOnly();
+      this.toleranceVal.textContent = `± ${Math.round(this.tolerance)} ${this.unit}`;
+      this.recalculateCandidatesOnly(true);
+      scheduleGeocodeRefresh();
     });
 
     // Auto-Equidistant Circumcenter Button
@@ -578,13 +653,20 @@ class AppController {
       this.bottomPanel.classList.toggle('collapsed');
     });
 
-    // Map Legend Collapse Toggle
+    // Map Legend Collapse Toggle (click + keyboard Enter/Space)
     if (this.legendToggleBtn && this.legendSection) {
-      this.legendToggleBtn.addEventListener('click', () => {
+      const toggleLegend = () => {
         this.legendSection.classList.toggle('collapsed');
         const isCollapsed = this.legendSection.classList.contains('collapsed');
         if (this.legendStatusText) {
           this.legendStatusText.textContent = isCollapsed ? 'Show' : 'Hide';
+        }
+      };
+      this.legendToggleBtn.addEventListener('click', toggleLegend);
+      this.legendToggleBtn.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          toggleLegend();
         }
       });
     }
@@ -601,7 +683,7 @@ class AppController {
       btn.title = `Equidistant Preset (${preset.citiesCount} cities): ${preset.cities.map(c => `${c.name} (${c.country})`).join(', ')}`;
       btn.innerHTML = `
         <span class="preset-dot"></span>
-        <span class="preset-title">${preset.label}</span>
+        <span class="preset-title">${escapeHtml(preset.label)}</span>
       `;
       btn.addEventListener('click', () => {
         this.selectDynamicPreset(idx);
@@ -632,7 +714,7 @@ class AppController {
   loadRandomCities() {
     if (!MAJOR_CITIES || MAJOR_CITIES.length < 5) return;
     const count = Math.random() < 0.5 ? 2 : 3;
-    const shuffled = [...MAJOR_CITIES].sort(() => 0.5 - Math.random());
+    const shuffled = shuffleArray(MAJOR_CITIES);
     const selected = [];
 
     for (const city of shuffled) {
@@ -664,6 +746,51 @@ class AppController {
     }
   }
 
+  syncUnitUI() {
+    const unit = this.unit;
+    const radius = EARTH_RADIUS[unit];
+    const maxDist = Math.round(Math.PI * radius);
+    const midDist = Math.round(maxDist / 2);
+
+    this.unitButtons.forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.unit === unit);
+    });
+
+    if (this.distanceSlider) {
+      this.distanceSlider.max = maxDist;
+      this.distanceSlider.value = this.distance;
+    }
+    if (this.distanceNumericInput) {
+      this.distanceNumericInput.max = maxDist;
+      this.distanceNumericInput.value = Math.round(this.distance);
+    }
+    if (this.sliderMaxLabel) {
+      this.sliderMaxLabel.innerHTML = `${maxDist.toLocaleString()} <span class="unit-label">${unit}</span>`;
+    }
+    if (this.sliderMidLabel) {
+      this.sliderMidLabel.innerHTML = `${midDist.toLocaleString()} <span class="unit-label">${unit}</span>`;
+    }
+    this.unitLabels.forEach(el => { el.textContent = unit; });
+    if (this.unitSuffix) this.unitSuffix.textContent = unit;
+
+    // Update quick-radii chip labels to match active unit
+    const ratioLabels = { 0.25: '1/4 Earth', 0.5: '1/2 Earth', 0.75: '3/4 Earth' };
+    this.quickRadiiButtons.forEach(btn => {
+      const ratio = parseFloat(btn.dataset.distRatio);
+      const val = Math.round(maxDist * ratio);
+      const prefix = ratioLabels[ratio] || `${Math.round(ratio * 100)}% Earth`;
+      btn.textContent = `${prefix} (${val.toLocaleString()} ${unit})`;
+    });
+
+    if (this.toleranceSlider) {
+      this.toleranceSlider.max = Math.round(500 * (radius / EARTH_RADIUS.km));
+      this.toleranceSlider.value = Math.round(this.tolerance);
+    }
+    if (this.toleranceVal) {
+      this.toleranceVal.textContent = `± ${Math.round(this.tolerance)} ${unit}`;
+    }
+  }
+
   setUnit(newUnit) {
     if (this.unit === newUnit) return;
     const oldRadius = EARTH_RADIUS[this.unit];
@@ -674,26 +801,7 @@ class AppController {
     this.tolerance = (this.tolerance / oldRadius) * newRadius;
     this.unit = newUnit;
 
-    // Update buttons
-    this.unitButtons.forEach(btn => {
-      btn.classList.toggle('active', btn.dataset.unit === newUnit);
-    });
-
-    // Update slider limits
-    const maxDist = Math.round(Math.PI * newRadius);
-    const midDist = Math.round(maxDist / 2);
-    this.distanceSlider.max = maxDist;
-    this.sliderMaxLabel.innerHTML = `${maxDist.toLocaleString()} <span class="unit-label">${newUnit}</span>`;
-    this.sliderMidLabel.innerHTML = `${midDist.toLocaleString()} <span class="unit-label">${newUnit}</span>`;
-    this.unitLabels.forEach(el => el.textContent = newUnit);
-    this.unitSuffix.textContent = newUnit;
-
-    this.toleranceSlider.max = Math.round(500 * (newRadius / EARTH_RADIUS.km));
-    this.toleranceVal.textContent = `± ${Math.round(this.tolerance)} ${newUnit}`;
-
-    this.distanceSlider.value = this.distance;
-    this.distanceNumericInput.value = Math.round(this.distance);
-
+    this.syncUnitUI();
     this.updateDistanceDisplay();
     this.recalculate();
   }
@@ -725,8 +833,8 @@ class AppController {
       li.dataset.index = idx;
       li.innerHTML = `
         <div>
-          <div class="dropdown-name">${item.name}</div>
-          <div class="dropdown-sub">${item.country || item.fullName || formatCoordinates(item.lat, item.lon)}</div>
+          <div class="dropdown-name">${escapeHtml(item.name)}</div>
+          <div class="dropdown-sub">${escapeHtml(item.country || item.fullName || formatCoordinates(item.lat, item.lon))}</div>
         </div>
         <span class="dropdown-badge">${item.lat.toFixed(1)}°, ${item.lon.toFixed(1)}°</span>
       `;
@@ -770,16 +878,16 @@ class AppController {
 
   addLocation(loc) {
     if (this.locations.length >= 10) {
-      alert('Maximum of 10 locations reached. Please remove one before adding another.');
+      this.showToast('Maximum of 10 locations reached. Remove one first.');
       return;
     }
 
     // Check duplicate
-    const exists = this.locations.some(l => 
+    const exists = this.locations.some(l =>
       Math.abs(l.lat - loc.lat) < 0.05 && Math.abs(l.lon - loc.lon) < 0.05
     );
     if (exists) {
-      alert(`${loc.name} is already in the list.`);
+      this.showToast(`${loc.name} is already in the list.`);
       return;
     }
 
@@ -791,7 +899,7 @@ class AppController {
 
   removeLocation(index) {
     if (this.locations.length <= 2) {
-      alert('You need at least 2 locations to compute equidistant points on Earth.');
+      this.showToast('You need at least 2 locations to compute equidistant points.');
       return;
     }
     this.locations.splice(index, 1);
@@ -813,8 +921,8 @@ class AppController {
         <div class="city-info-wrap">
           <div class="city-color-tag" style="background-color: ${color}; color: ${color};"></div>
           <div>
-            <div class="city-name">${city.name}</div>
-            <div class="city-country">${city.country || ''}</div>
+            <div class="city-name">${escapeHtml(city.name)}</div>
+            <div class="city-country">${escapeHtml(city.country || '')}</div>
             <div class="city-coords">${formatCoordinates(city.lat, city.lon)}</div>
           </div>
         </div>
@@ -895,17 +1003,17 @@ class AppController {
     this.updateUrlHash();
   }
 
-  recalculateCandidatesOnly() {
+  recalculateCandidatesOnly(skipGeocode = false) {
     if (this.locations.length < 2) {
       this.candidates = [];
-      this.renderMatchingList();
+      this.renderMatchingList(skipGeocode);
       this.globe.updateCandidates([], []);
       return;
     }
 
     this.candidates = findMatchingPoints(this.locations, this.distance, this.tolerance, this.unit);
     this.globe.updateCandidates(this.candidates, this.circumcenters);
-    this.renderMatchingList();
+    this.renderMatchingList(skipGeocode);
   }
 
   /**
@@ -993,7 +1101,7 @@ class AppController {
     }
   }
 
-  renderMatchingList() {
+  renderMatchingList(skipGeocode = false) {
     this.matchesList.innerHTML = '';
     const totalCount = (this.circumcenters ? this.circumcenters.length : 0) + this.candidates.length;
     this.matchesCountBadge.textContent = `${totalCount} Found`;
@@ -1037,7 +1145,7 @@ class AppController {
         <div class="gc-banner-body">
           <div class="gc-banner-title">Perpendicular Bisector Line</div>
           <div class="gc-banner-desc">
-            Circling the entire globe in <strong>emerald neon</strong>: Every single point along this line is <strong>equally distant</strong> to both <strong>${loc1.name}</strong> and <strong>${loc2.name}</strong>.
+            Circling the entire globe in <strong>emerald neon</strong>: Every single point along this line is <strong>equally distant</strong> to both <strong>${escapeHtml(loc1.name)}</strong> and <strong>${escapeHtml(loc2.name)}</strong>.
           </div>
         </div>
         <div class="gc-banner-stats">
@@ -1148,7 +1256,8 @@ class AppController {
             { name: loc1.name, distance: midDist },
             { name: loc2.name, distance: midDist }
           ],
-          pointObj: { lat: gc.midpoint.lat, lon: gc.midpoint.lon }
+          pointObj: { lat: gc.midpoint.lat, lon: gc.midpoint.lon },
+          skipGeocode
         });
         this.matchesList.appendChild(midCard);
       }
@@ -1168,7 +1277,8 @@ class AppController {
             { name: loc1.name, distance: antiDist },
             { name: loc2.name, distance: antiDist }
           ],
-          pointObj: { lat: gc.antipodal.lat, lon: gc.antipodal.lon }
+          pointObj: { lat: gc.antipodal.lat, lon: gc.antipodal.lon },
+          skipGeocode
         });
         this.matchesList.appendChild(antiCard);
       }
@@ -1185,7 +1295,8 @@ class AppController {
           lon: cand.lon,
           nearest,
           distances: cand.distances,
-          pointObj: cand
+          pointObj: cand,
+          skipGeocode
         });
         this.matchesList.appendChild(card);
       });
@@ -1206,7 +1317,8 @@ class AppController {
               { name: loc1.name, distance: ptDist },
               { name: loc2.name, distance: ptDist }
             ],
-            pointObj: { lat: pt.lat, lon: pt.lon }
+            pointObj: { lat: pt.lat, lon: pt.lon },
+            skipGeocode
           });
           this.matchesList.appendChild(sampleCard);
         });
@@ -1245,7 +1357,8 @@ class AppController {
             name: loc.name,
             distance: pole.distance
           })),
-          pointObj: pole
+          pointObj: pole,
+          skipGeocode
         });
         this.matchesList.appendChild(card);
       });
@@ -1255,7 +1368,7 @@ class AppController {
     this.candidates.forEach((cand, i) => {
       const nearest = findNearestPlace(cand.lat, cand.lon, this.unit);
       const isExactMatch = cand.matchesAllWithinTolerance;
-      const tag = isExactMatch 
+      const tag = isExactMatch
         ? `Equidistant Solution #${i + 1} (±${Math.round(cand.maxDiff)} ${this.unit})`
         : `Intersection (${cand.pair ? cand.pair.join(' ∩ ') : 'Circle Overlap'})`;
 
@@ -1266,13 +1379,14 @@ class AppController {
         lon: cand.lon,
         nearest,
         distances: cand.distances,
-        pointObj: cand
+        pointObj: cand,
+        skipGeocode
       });
       this.matchesList.appendChild(card);
     });
   }
 
-  createCard({ tag, isCircumcenter, isGreatCirclePoint, lat, lon, nearest, distances, pointObj }) {
+  createCard({ tag, isCircumcenter, isGreatCirclePoint, lat, lon, nearest, distances, pointObj, skipGeocode = false }) {
     const card = document.createElement('div');
     card.className = `match-card ${isCircumcenter ? 'is-circumcenter' : ''} ${isGreatCirclePoint ? 'is-great-circle' : ''}`;
 
@@ -1280,23 +1394,23 @@ class AppController {
 
     const distRows = distances.map(d => `
       <div class="dist-row">
-        <span class="dist-city-name">${d.name}</span>
+        <span class="dist-city-name">${escapeHtml(d.name)}</span>
         <span class="dist-num">${formatDistance(d.distance, this.unit)}</span>
       </div>
     `).join('');
 
     const typeInfo = getPoiTypeInfo(nearest.type || 'city');
-    const typeBadge = `<span class="poi-badge ${typeInfo.badgeClass}"><span>${typeInfo.icon}</span> <span>${typeInfo.label}</span></span>`;
-    const detailHtml = nearest.detail ? `<div class="card-poi-detail">${nearest.detail}</div>` : '';
+    const typeBadge = `<span class="poi-badge ${typeInfo.badgeClass}"><span>${typeInfo.icon}</span> <span>${escapeHtml(typeInfo.label)}</span></span>`;
+    const detailHtml = nearest.detail ? `<div class="card-poi-detail">${escapeHtml(nearest.detail)}</div>` : '';
 
     card.innerHTML = `
       <div class="card-top">
         <div class="card-title-group">
           <div class="card-tags-row">
-            <span class="card-tag">${tag}</span>
+            <span class="card-tag">${escapeHtml(tag)}</span>
             ${typeBadge}
           </div>
-          <div class="card-location-name">${placeTitle}</div>
+          <div class="card-location-name">${escapeHtml(placeTitle)}</div>
           ${detailHtml}
           <div class="card-coords">${formatCoordinates(lat, lon)}</div>
         </div>
@@ -1331,18 +1445,21 @@ class AppController {
     `;
 
     // Asynchronously resolve precise town, municipality, or district from OpenStreetMap
-    reverseGeocode(lat, lon).then(geo => {
-      if (geo && geo.formatted) {
-        const titleEl = card.querySelector('.card-location-name');
-        if (titleEl) {
-          if (nearest.type && nearest.type !== 'city') {
-            titleEl.textContent = `${placeTitle} • ${geo.formatted}`;
-          } else {
-            titleEl.textContent = geo.formatted;
+    if (!skipGeocode) {
+      reverseGeocode(lat, lon).then(geo => {
+        if (!card.isConnected) return;
+        if (geo && geo.formatted) {
+          const titleEl = card.querySelector('.card-location-name');
+          if (titleEl) {
+            if (nearest.type && nearest.type !== 'city') {
+              titleEl.textContent = `${placeTitle} • ${geo.formatted}`;
+            } else {
+              titleEl.textContent = geo.formatted;
+            }
           }
         }
-      }
-    });
+      });
+    }
 
     card.querySelector('.fly-card-btn').addEventListener('click', () => {
       this.globe.flyTo(lat, lon, 155);
@@ -1437,7 +1554,7 @@ class AppController {
       const typeInfo = getPoiTypeInfo(wp.type || 'city');
       const icon = wp.icon || typeInfo.icon;
       const countryStr = wp.country ? `, ${wp.country}` : '';
-      const detailStr = wp.detail ? `<span class="tooltip-detail">${wp.detail}</span>` : '';
+      const detailStr = wp.detail ? `<span class="tooltip-detail">${escapeHtml(wp.detail)}</span>` : '';
       const distInfo = wp.avgDist
         ? `<span class="tooltip-extra">±${wp.diffDist || 0} ${this.unit} • ${formatDistance(wp.avgDist, this.unit)} to endpoints</span>`
         : '';
@@ -1448,10 +1565,10 @@ class AppController {
       this.globeTooltip.innerHTML = `
         <div class="tooltip-title-wrap">
           <span class="tooltip-icon">${icon}</span>
-          <span class="tooltip-title">${wp.name}</span>
-          <span class="tooltip-tag ${typeInfo.badgeClass}">${typeInfo.label}</span>
+          <span class="tooltip-title">${escapeHtml(wp.name)}</span>
+          <span class="tooltip-tag ${typeInfo.badgeClass}">${escapeHtml(typeInfo.label)}</span>
         </div>
-        <span class="tooltip-sub">${countryStr.replace(/^,\s*/, '') || 'Point of Interest'}</span>
+        <span class="tooltip-sub">${escapeHtml(countryStr.replace(/^,\s*/, '') || 'Point of Interest')}</span>
         ${detailStr}
         ${orthoDist}
         ${distInfo}
@@ -1464,13 +1581,13 @@ class AppController {
           const existing = this.globeTooltip.querySelector('.tooltip-wiki-card');
           if (!existing && (wiki.extract || wiki.thumbnail)) {
             const wikiImg = wiki.thumbnail
-              ? `<img src="${wiki.thumbnail}" class="tooltip-wiki-img" alt="${wiki.title}"/>`
+              ? `<img src="${escapeHtml(wiki.thumbnail)}" class="tooltip-wiki-img" alt="${escapeHtml(wiki.title)}"/>`
               : '';
             const wikiSnippet = wiki.extract
-              ? `<div class="tooltip-wiki-text">${wiki.extract}</div>`
+              ? `<div class="tooltip-wiki-text">${escapeHtml(wiki.extract)}</div>`
               : '';
             const wikiLink = wiki.url
-              ? `<a href="${wiki.url}" target="_blank" rel="noopener noreferrer" class="tooltip-wiki-link">Wikipedia &#8599;</a>`
+              ? `<a href="${escapeHtml(wiki.url)}" target="_blank" rel="noopener noreferrer" class="tooltip-wiki-link">Wikipedia &#8599;</a>`
               : '';
 
             const wikiBlock = document.createElement('div');
@@ -1520,9 +1637,9 @@ class AppController {
       this.globeTooltip.innerHTML = `
         <div class="tooltip-title-wrap">
           <span class="tooltip-dot" style="background-color: ${city.color || '#00f0ff'}; color: ${city.color || '#00f0ff'};"></span>
-          <span class="tooltip-title">${city.name}</span>
+          <span class="tooltip-title">${escapeHtml(city.name)}</span>
         </div>
-        <span class="tooltip-sub">${city.country || 'Reference City'}</span>
+        <span class="tooltip-sub">${escapeHtml(city.country || 'Reference City')}</span>
         <span class="tooltip-coords">${formatCoordinates(city.lat, city.lon)}</span>
       `;
       this.positionTooltip(event.clientX, event.clientY);
@@ -1536,7 +1653,7 @@ class AppController {
           <span class="tooltip-dot" style="background-color: #38ef7d; color: #38ef7d;"></span>
           <span class="tooltip-title">Equidistant Circumcenter Pole</span>
         </div>
-        <span class="tooltip-sub">${nearest.formattedName}</span>
+        <span class="tooltip-sub">${escapeHtml(nearest.formattedName)}</span>
         <span class="tooltip-coords">${formatCoordinates(info.lat, info.lon)}</span>
         <span class="tooltip-extra">Distance: ${formatDistance(info.data?.distance || this.distance, this.unit)}</span>
       `;
@@ -1553,9 +1670,9 @@ class AppController {
           <span class="tooltip-dot" style="background-color: #ffea00; color: #ffea00;"></span>
           <span class="tooltip-title">Candidate Intersection</span>
         </div>
-        <span class="tooltip-sub">${nearest.formattedName}</span>
+        <span class="tooltip-sub">${escapeHtml(nearest.formattedName)}</span>
         <span class="tooltip-coords">${formatCoordinates(info.lat, info.lon)}</span>
-        ${devText ? `<span class="tooltip-extra">${devText}</span>` : ''}
+        ${devText ? `<span class="tooltip-extra">${escapeHtml(devText)}</span>` : ''}
       `;
       this.positionTooltip(event.clientX, event.clientY);
       return;
@@ -1566,7 +1683,7 @@ class AppController {
       this.globeTooltip.innerHTML = `
         <div class="tooltip-title-wrap">
           <span class="tooltip-dot" style="background-color: ${city?.color || '#ff007f'}; color: ${city?.color || '#ff007f'};"></span>
-          <span class="tooltip-title">Distance Ring: ${city?.name || 'City'}</span>
+          <span class="tooltip-title">Distance Ring: ${escapeHtml(city?.name || 'City')}</span>
         </div>
         <span class="tooltip-coords">Radius: ${formatDistance(info.distance, info.unit)}</span>
       `;
@@ -1710,7 +1827,7 @@ class AppController {
       const icon = currentWp.icon || typeInfo.icon;
       const detailStr = currentWp.detail ? ` • ${currentWp.detail}` : '';
       if (this.spotlightName) {
-        this.spotlightName.innerHTML = `<span class="spotlight-poi-icon">${icon}</span> <strong>${currentWp.name}</strong><span class="spotlight-country">${currentWp.country ? ', ' + currentWp.country : ''}</span>${detailStr ? `<span class="spotlight-detail-tag">${detailStr}</span>` : ''}`;
+        this.spotlightName.innerHTML = `<span class="spotlight-poi-icon">${icon}</span> <strong>${escapeHtml(currentWp.name)}</strong><span class="spotlight-country">${currentWp.country ? ', ' + escapeHtml(currentWp.country) : ''}</span>${detailStr ? `<span class="spotlight-detail-tag">${escapeHtml(detailStr)}</span>` : ''}`;
       }
       if (this.spotlightDist) {
         this.spotlightDist.textContent = `${formatDistance(currentWp.avgDist, this.unit)} equidistant to ${this.locations[0].name} & ${this.locations[1].name}`;
@@ -1729,13 +1846,18 @@ class AppController {
     const loc1 = this.locations[0];
     const loc2 = this.locations[1];
     if (this.waypointsModalSubtitle) {
-      this.waypointsModalSubtitle.innerHTML = `<strong>${this.greatCircleWaypoints.length} locations</strong> along the 40,075 km equidistant path between <strong>${loc1.name}</strong> and <strong>${loc2.name}</strong>`;
+      const circumference = formatDistance(2 * Math.PI * EARTH_RADIUS[this.unit], this.unit);
+      this.waypointsModalSubtitle.innerHTML = `<strong>${this.greatCircleWaypoints.length} locations</strong> along the ${circumference} equidistant path between <strong>${escapeHtml(loc1.name)}</strong> and <strong>${escapeHtml(loc2.name)}</strong>`;
     }
     this.renderWaypointsModalCards(this.waypointsSearchInput ? this.waypointsSearchInput.value : '');
   }
 
   renderWaypointsModalCards(filterText = '') {
     if (!this.waypointsCardsGrid) return;
+    if (this.waypointWikiObserver) {
+      this.waypointWikiObserver.disconnect();
+      this.waypointWikiObserver = null;
+    }
     this.waypointsCardsGrid.innerHTML = '';
 
     const q = filterText.toLowerCase().trim();
@@ -1756,7 +1878,7 @@ class AppController {
             <circle cx="11" cy="11" r="8"></circle>
             <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
           </svg>
-          <span>No waypoints found matching "${filterText}"</span>
+          <span>No waypoints found matching "${escapeHtml(filterText)}"</span>
         </div>
       `;
       return;
@@ -1765,21 +1887,60 @@ class AppController {
     const loc1 = this.locations[0];
     const loc2 = this.locations[1];
 
+    // Lazy-load Wikipedia previews only when cards scroll into view
+    const loadWikiForCard = (card, wpName) => {
+      fetchWikipediaSummary(wpName).then(wiki => {
+        if (!card.isConnected) return;
+        if (wiki && (wiki.extract || wiki.thumbnail)) {
+          const wikiBox = document.createElement('div');
+          wikiBox.className = 'waypoint-card-wiki';
+          const imgHtml = wiki.thumbnail
+            ? `<img src="${escapeHtml(wiki.thumbnail)}" class="waypoint-wiki-thumb" alt="${escapeHtml(wiki.title)}" loading="lazy"/>`
+            : '';
+          const extractHtml = wiki.extract
+            ? `<div class="waypoint-wiki-snippet">${escapeHtml(wiki.extract)}</div>`
+            : '';
+          const linkHtml = wiki.url
+            ? `<a href="${escapeHtml(wiki.url)}" target="_blank" rel="noopener noreferrer" class="waypoint-wiki-link">Wikipedia &#8599;</a>`
+            : '';
+          wikiBox.innerHTML = `${imgHtml}<div class="waypoint-wiki-body">${extractHtml}${linkHtml}</div>`;
+          const actionsEl = card.querySelector('.waypoint-actions');
+          if (actionsEl && !card.querySelector('.waypoint-card-wiki')) {
+            card.insertBefore(wikiBox, actionsEl);
+          }
+        }
+      });
+    };
+
+    if ('IntersectionObserver' in window) {
+      this.waypointWikiObserver = new IntersectionObserver((entries, observer) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            const card = entry.target;
+            const wpName = card.dataset.wpName;
+            observer.unobserve(card);
+            if (wpName) loadWikiForCard(card, wpName);
+          }
+        }
+      }, { root: this.waypointsCardsGrid, rootMargin: '120px' });
+    }
+
     filtered.forEach((wp, idx) => {
       const typeInfo = getPoiTypeInfo(wp.type || 'city');
       const card = document.createElement('div');
       card.className = `waypoint-modal-card ${typeInfo.badgeClass}`;
+      card.dataset.wpName = wp.name;
       card.innerHTML = `
         <div class="waypoint-card-header">
           <div class="waypoint-rank-badge">#${idx + 1}</div>
           <div class="waypoint-titles">
             <div class="waypoint-type-pill ${typeInfo.badgeClass}">
               <span>${typeInfo.icon}</span>
-              <span>${typeInfo.label}</span>
+              <span>${escapeHtml(typeInfo.label)}</span>
             </div>
-            <h4 class="waypoint-name">${wp.name}</h4>
-            <span class="waypoint-country">${wp.country || 'Region'}</span>
-            ${wp.detail ? `<div class="waypoint-detail-snippet">${wp.detail}</div>` : ''}
+            <h4 class="waypoint-name">${escapeHtml(wp.name)}</h4>
+            <span class="waypoint-country">${escapeHtml(wp.country || 'Region')}</span>
+            ${wp.detail ? `<div class="waypoint-detail-snippet">${escapeHtml(wp.detail)}</div>` : ''}
           </div>
           <span class="waypoint-ortho-tag">${wp.orthoDistKm} ${this.unit} from line</span>
         </div>
@@ -1790,11 +1951,11 @@ class AppController {
 
         <div class="waypoint-distances-box">
           <div class="dist-row">
-            <span class="dist-city-name">${loc1.name}</span>
+            <span class="dist-city-name">${escapeHtml(loc1.name)}</span>
             <span class="dist-num">${formatDistance(wp.distA, this.unit)}</span>
           </div>
           <div class="dist-row">
-            <span class="dist-city-name">${loc2.name}</span>
+            <span class="dist-city-name">${escapeHtml(loc2.name)}</span>
             <span class="dist-num">${formatDistance(wp.distB, this.unit)}</span>
           </div>
           <div class="dist-variance-row">
@@ -1804,7 +1965,7 @@ class AppController {
         </div>
 
         <div class="waypoint-actions">
-          <button class="waypoint-action-btn fly-here-btn" title="Center camera on ${wp.name}">
+          <button class="waypoint-action-btn fly-here-btn" title="Center camera on ${escapeHtml(wp.name)}">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="12" cy="12" r="10"></circle>
               <line x1="12" y1="8" x2="12" y2="12"></line>
@@ -1812,7 +1973,7 @@ class AppController {
             </svg>
             Fly Here
           </button>
-          <button class="waypoint-action-btn tour-here-btn" title="Start 360° flyover from ${wp.name}">
+          <button class="waypoint-action-btn tour-here-btn" title="Start 360° flyover from ${escapeHtml(wp.name)}">
             <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor">
               <polygon points="5 3 19 12 5 21 5 3"></polygon>
             </svg>
@@ -1820,28 +1981,6 @@ class AppController {
           </button>
         </div>
       `;
-
-      // Asynchronously fetch Wikipedia extract and thumbnail for waypoint card
-      fetchWikipediaSummary(wp.name).then(wiki => {
-        if (wiki && (wiki.extract || wiki.thumbnail)) {
-          const wikiBox = document.createElement('div');
-          wikiBox.className = 'waypoint-card-wiki';
-          const imgHtml = wiki.thumbnail
-            ? `<img src="${wiki.thumbnail}" class="waypoint-wiki-thumb" alt="${wiki.title}"/>`
-            : '';
-          const extractHtml = wiki.extract
-            ? `<div class="waypoint-wiki-snippet">${wiki.extract}</div>`
-            : '';
-          const linkHtml = wiki.url
-            ? `<a href="${wiki.url}" target="_blank" rel="noopener noreferrer" class="waypoint-wiki-link">Wikipedia &#8599;</a>`
-            : '';
-          wikiBox.innerHTML = `${imgHtml}<div class="waypoint-wiki-body">${extractHtml}${linkHtml}</div>`;
-          const actionsEl = card.querySelector('.waypoint-actions');
-          if (actionsEl) {
-            card.insertBefore(wikiBox, actionsEl);
-          }
-        }
-      });
 
       const btnFly = card.querySelector('.fly-here-btn');
       btnFly.addEventListener('click', () => {
@@ -1857,6 +1996,12 @@ class AppController {
       });
 
       this.waypointsCardsGrid.appendChild(card);
+
+      if (this.waypointWikiObserver) {
+        this.waypointWikiObserver.observe(card);
+      } else {
+        loadWikiForCard(card, wp.name);
+      }
     });
   }
 
@@ -1905,6 +2050,10 @@ class AppController {
     this.isCinematicMode = forceState !== null ? forceState : !this.isCinematicMode;
     document.body.classList.toggle('cinematic-mode', this.isCinematicMode);
 
+    if (this.globe) {
+      this.globe.setCinematicMode(this.isCinematicMode);
+    }
+
     if (this.cinematicExitBadge) {
       this.cinematicExitBadge.classList.toggle('hidden', !this.isCinematicMode);
     }
@@ -1945,7 +2094,10 @@ class AppController {
 
       if (params.has('dist')) {
         const d = parseFloat(params.get('dist'));
-        if (!isNaN(d) && d > 0) this.distance = d;
+        if (!isNaN(d) && d > 0) {
+          this.distance = d;
+          this.hasUrlDistance = true;
+        }
       }
 
       if (params.has('daynight')) {
@@ -1976,7 +2128,7 @@ class AppController {
               }
             } else {
               const match = MAJOR_CITIES.find(c => c.name.toLowerCase() === item.toLowerCase()) ||
-                            CURATED_PLACES.find(p => p.name.toLowerCase() === item.toLowerCase());
+                CURATED_PLACES.find(p => p.name.toLowerCase() === item.toLowerCase());
               if (match) parsed.push({ ...match });
             }
           }

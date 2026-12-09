@@ -36,7 +36,7 @@ export function clamp(val, min, max) {
 export function latLonToVector3(lat, lon, radius = 1) {
   const phi = toRad(lat);
   const lambda = toRad(lon);
-  
+
   const x = radius * Math.cos(phi) * Math.cos(lambda);
   const y = radius * Math.sin(phi);
   const z = -radius * Math.cos(phi) * Math.sin(lambda);
@@ -50,10 +50,10 @@ export function latLonToVector3(lat, lon, radius = 1) {
 export function vector3ToLatLon(v) {
   const norm = Math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
   if (norm < 1e-12) return { lat: 0, lon: 0 };
-  
+
   const ny = v.y / norm;
   const lat = Math.asin(clamp(ny, -1, 1)) * RAD2DEG;
-  
+
   // x = radius * cos(lat) * cos(lon)
   // -z = radius * cos(lat) * sin(lon)
   // lon = atan2(-z, x)
@@ -99,6 +99,15 @@ export function sub(a, b) {
 }
 
 /**
+ * Return a unit vector orthogonal to v
+ */
+export function getOrthogonalVector(v) {
+  const nv = normalize(v);
+  const arbitrary = Math.abs(nv.y) > 0.9 ? { x: 1, y: 0, z: 0 } : { x: 0, y: 1, z: 0 };
+  return normalize(cross(nv, arbitrary));
+}
+
+/**
  * Great-circle distance between two lat/lon coordinates using Haversine
  */
 export function haversineDistance(lat1, lon1, lat2, lon2, unit = 'km') {
@@ -109,9 +118,9 @@ export function haversineDistance(lat1, lon1, lat2, lon2, unit = 'km') {
   const deltaLambda = toRad(lon2 - lon1);
 
   const a = Math.sin(deltaPhi / 2) * Math.sin(deltaPhi / 2) +
-            Math.cos(phi1) * Math.cos(phi2) *
-            Math.sin(deltaLambda / 2) * Math.sin(deltaLambda / 2);
-  
+    Math.cos(phi1) * Math.cos(phi2) *
+    Math.sin(deltaLambda / 2) * Math.sin(deltaLambda / 2);
+
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
   return R * c;
 }
@@ -131,19 +140,19 @@ export function angularDistance(v1, v2) {
 export function generateDistanceRingPoints(centerLat, centerLon, distance, numPoints = 128, unit = 'km') {
   const R = EARTH_RADIUS[unit] || EARTH_RADIUS.km;
   const theta = distance / R; // angular radius in radians
-  
+
   if (theta <= 0 || theta >= Math.PI) {
     return [];
   }
 
   const centerVec = normalize(latLonToVector3(centerLat, centerLon, 1));
-  
+
   // Find two orthonormal vectors perpendicular to centerVec
   let arbitrary = { x: 0, y: 1, z: 0 };
   if (Math.abs(centerVec.y) > 0.9) {
     arbitrary = { x: 1, y: 0, z: 0 };
   }
-  
+
   const u = normalize(cross(centerVec, arbitrary));
   const v = normalize(cross(centerVec, u));
 
@@ -305,7 +314,7 @@ export function findMatchingPoints(locations, targetDistance, tolerance = 100, u
       const intersections = intersectTwoCircles(vA, vB, theta, theta);
       for (const pt of intersections) {
         const coords = vector3ToLatLon(pt);
-        
+
         // Measure distances to ALL locations
         const distances = locations.map(loc => ({
           name: loc.name,
@@ -335,12 +344,13 @@ export function findMatchingPoints(locations, targetDistance, tolerance = 100, u
     }
   }
 
-  // Filter out duplicates (points very close to each other on the sphere)
+  // Filter out duplicates (points within ~30 km of each other on the sphere)
+  const dedupeThreshold = 30 * (R / EARTH_RADIUS.km);
   const uniqueCandidates = [];
   for (const cand of candidatePoints) {
     const isDuplicate = uniqueCandidates.some(existing => {
       const dist = haversineDistance(cand.lat, cand.lon, existing.lat, existing.lon, unit);
-      return dist < 30; // within 30 km is considered same cluster point
+      return dist < dedupeThreshold;
     });
     if (!isDuplicate) {
       uniqueCandidates.push(cand);
@@ -392,10 +402,12 @@ export function calculateEquidistantGreatCircle(cityA, cityB, numSegments = 360,
   const ny = diff.y / diffLen;
   const nz = diff.z / diffLen;
 
-  // Midpoint between A and B
+  // Midpoint between A and B (fallback to orthogonal vector if A and B are antipodal)
   const midSum = { x: vA.x + vB.x, y: vA.y + vB.y, z: vA.z + vB.z };
   const midSumLen = Math.sqrt(midSum.x * midSum.x + midSum.y * midSum.y + midSum.z * midSum.z);
-  const midVec = { x: midSum.x / midSumLen, y: midSum.y / midSumLen, z: midSum.z / midSumLen };
+  const midVec = midSumLen < 1e-10
+    ? getOrthogonalVector({ x: nx, y: ny, z: nz })
+    : { x: midSum.x / midSumLen, y: midSum.y / midSumLen, z: midSum.z / midSumLen };
   const midpointCoords = vector3ToLatLon(midVec);
 
   // Antipodal midpoint (on other side of the planet)
@@ -420,7 +432,9 @@ export function calculateEquidistantGreatCircle(cityA, cityB, numSegments = 360,
   // Generate 3D points along the great circle
   const points = [];
   const coordsList = [];
+  const pathCoords = [];
   const step = (Math.PI * 2) / numSegments;
+  const pathStride = Math.max(1, Math.round(numSegments / 180));
 
   for (let i = 0; i <= numSegments; i++) {
     const theta = i * step;
@@ -433,7 +447,11 @@ export function calculateEquidistantGreatCircle(cityA, cityB, numSegments = 360,
 
     points.push({ x: px, y: py, z: pz });
 
-    // Store sample lat/lon along the ring
+    if (i % pathStride === 0 || i === numSegments) {
+      pathCoords.push(vector3ToLatLon({ x: px / radius, y: py / radius, z: pz / radius }));
+    }
+
+    // Store sample lat/lon along the ring for UI cards
     if (i % 15 === 0 && i < numSegments) {
       const c = vector3ToLatLon({ x: px / radius, y: py / radius, z: pz / radius });
       coordsList.push(c);
@@ -445,6 +463,7 @@ export function calculateEquidistantGreatCircle(cityA, cityB, numSegments = 360,
     u: { x: ux, y: uy, z: uz },
     v: { x: vx, y: vy, z: vz },
     points,
+    pathCoords,
     sampleCoords: coordsList,
     midpoint: midpointCoords,
     antipodal: antipodalCoords,
@@ -464,7 +483,8 @@ export function findGreatCircleWaypoints(cityA, cityB, greatCircleData, placesLi
 
   const { normal, u, v } = greatCircleData;
   const R = EARTH_RADIUS[unit] || EARTH_RADIUS.km;
-  const sinMaxDist = Math.sin(maxDistanceKm / R);
+  // maxDistanceKm is always specified in km, independent of display unit
+  const sinMaxDist = Math.sin(maxDistanceKm / EARTH_RADIUS.km);
 
   const waypoints = [];
 
@@ -552,8 +572,8 @@ export function getSubsolarPoint(date = new Date()) {
   const startOfYear = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
   const dayOfYear = (date - startOfYear) / 86400000;
 
-  // Fractional year in radians (gamma)
-  const gamma = (2 * Math.PI / 365.25) * (dayOfYear + date.getUTCHours() / 24);
+  // Fractional year in radians (gamma) — dayOfYear already includes fractional UTC time
+  const gamma = (2 * Math.PI / 365.25) * dayOfYear;
 
   // Equation of time in minutes (Spencer 1971 / NOAA)
   const eqtime = 229.18 * (

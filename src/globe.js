@@ -14,7 +14,7 @@ import {
   computeSphericalVoronoiEdges,
   generateVoronoiCanvas
 } from './math.js';
-import { getPlacesForAltitude, loadAdditionalPlaces, fetchOSMPlacesForViewport } from './data/places.js';
+import { loadAdditionalPlaces } from './data/places.js';
 import { DynamicTileLayer } from './services/tileLayer.js';
 
 export const CITY_COLORS = [
@@ -36,7 +36,7 @@ export class GlobeScene {
     this.onPointSelect = onPointSelect;
     this.onHover = onHover;
     this.earthRadius = 100;
-    
+
     this.locations = [];
     this.candidatePoints = [];
     this.currentDistance = 5000;
@@ -52,7 +52,10 @@ export class GlobeScene {
     this.placeLabelsMap = new Map();
     this.coastlinesMat = null;
     this.bordersMat = null;
-    this.lastOsmFetchTime = 0;
+    this.isCinematicMode = false;
+    this.flyAnimationId = null;
+    this.highlightedBeaconName = null;
+    this.pointerDownPos = { x: 0, y: 0 };
 
     this.cityMeshGroup = new THREE.Group();
     this.ringsGroup = new THREE.Group();
@@ -69,7 +72,7 @@ export class GlobeScene {
     this.uDayNight = { value: 0.0 };
     this.uSunDirection = { value: new THREE.Vector3(1, 0, 0) };
     this.lastSolarUpdateTime = 0;
-    
+
     // Great Circle Flyover Tour State
     this.isTourActive = false;
     this.tourProgress = 0.0;
@@ -77,7 +80,7 @@ export class GlobeScene {
     this.tourSpeed = 1.0;
     this.tourData = null; // { u, v, normal, waypoints, cityA, cityB }
     this.onTourUpdate = null;
-    
+
     // Easter Eggs State (Moon in background)
     this.moonEl = null;
 
@@ -281,7 +284,7 @@ export class GlobeScene {
   createEarth() {
     const textureLoader = new THREE.TextureLoader();
     const maxAnisotropy = this.renderer.capabilities.getMaxAnisotropy();
-    
+
     // Day earth texture - 16x anisotropic filtering for crisp detail at extreme angles & deep zoom
     const dayTexture = textureLoader.load('/textures/earth-blue-marble.jpg');
     dayTexture.colorSpace = THREE.SRGBColorSpace;
@@ -299,7 +302,7 @@ export class GlobeScene {
 
     // Ultra-dense sphere geometry (128 x 128 segments) for seamless, smooth surface curvature when zoomed in close
     const earthGeometry = new THREE.SphereGeometry(this.earthRadius, 128, 128);
-    
+
     this.earthMaterial = new THREE.MeshStandardMaterial({
       map: dayTexture,
       bumpMap: bumpTexture,
@@ -552,18 +555,46 @@ export class GlobeScene {
   }
 
   /**
+   * Recursively remove and dispose all geometries, materials, and textures in a Three.js Group
+   */
+  disposeGroup(group) {
+    const disposedGeos = new Set();
+    const disposedMats = new Set();
+    const disposedMaps = new Set();
+
+    while (group.children.length > 0) {
+      const obj = group.children[0];
+      group.remove(obj);
+      obj.traverse((child) => {
+        if (child.geometry && !disposedGeos.has(child.geometry)) {
+          child.geometry.dispose();
+          disposedGeos.add(child.geometry);
+        }
+        if (child.material) {
+          const mats = Array.isArray(child.material) ? child.material : [child.material];
+          for (const m of mats) {
+            if (m.map && !disposedMaps.has(m.map)) {
+              m.map.dispose();
+              disposedMaps.add(m.map);
+            }
+            if (!disposedMats.has(m)) {
+              m.dispose();
+              disposedMats.add(m);
+            }
+          }
+        }
+      });
+    }
+  }
+
+  /**
    * Update the city markers on the globe
    */
   updateCities(locations) {
     this.locations = locations;
-    
-    // Clear old city markers
-    while (this.cityMeshGroup.children.length > 0) {
-      const obj = this.cityMeshGroup.children[0];
-      this.cityMeshGroup.remove(obj);
-      if (obj.geometry) obj.geometry.dispose();
-      if (obj.material) obj.material.dispose();
-    }
+
+    // Clear old city markers (including nested child meshes)
+    this.disposeGroup(this.cityMeshGroup);
 
     locations.forEach((city, index) => {
       const color = city.color || CITY_COLORS[index % CITY_COLORS.length];
@@ -579,10 +610,10 @@ export class GlobeScene {
 
       // 1. Central Pin Core: A hollow torus ring (see-through center aperture)
       const coreGeo = new THREE.TorusGeometry(1.2, 0.18, 12, 24);
-      const coreMat = new THREE.MeshBasicMaterial({ 
-        color: color, 
-        transparent: true, 
-        opacity: 0.9 
+      const coreMat = new THREE.MeshBasicMaterial({
+        color: color,
+        transparent: true,
+        opacity: 0.9
       });
       const coreMesh = new THREE.Mesh(coreGeo, coreMat);
       coreMesh.position.y = 1.4;
@@ -628,12 +659,7 @@ export class GlobeScene {
     this.currentUnit = unit;
 
     // Clear old rings
-    while (this.ringsGroup.children.length > 0) {
-      const obj = this.ringsGroup.children[0];
-      this.ringsGroup.remove(obj);
-      if (obj.geometry) obj.geometry.dispose();
-      if (obj.material) obj.material.dispose();
-    }
+    this.disposeGroup(this.ringsGroup);
 
     if (!this.locations || this.locations.length === 0 || distance <= 0) return;
 
@@ -670,13 +696,8 @@ export class GlobeScene {
   updateCandidates(candidatePoints, circumcenters = []) {
     this.candidatePoints = candidatePoints;
 
-    // Clear old candidate markers
-    while (this.candidatesGroup.children.length > 0) {
-      const obj = this.candidatesGroup.children[0];
-      this.candidatesGroup.remove(obj);
-      if (obj.geometry) obj.geometry.dispose();
-      if (obj.material) obj.material.dispose();
-    }
+    // Clear old candidate markers (including nested child meshes)
+    this.disposeGroup(this.candidatesGroup);
 
     // Render circumcenters if provided (Exact Equidistant Poles)
     if (circumcenters && circumcenters.length > 0) {
@@ -736,11 +757,11 @@ export class GlobeScene {
 
       // Diamond Marker: Wireframe with see-through center
       const diamGeo = new THREE.OctahedronGeometry(isTopMatch ? 1.6 : 1.2, 0);
-      const diamMat = new THREE.MeshBasicMaterial({ 
-        color: markerColor, 
-        wireframe: true, 
-        transparent: true, 
-        opacity: 0.85 
+      const diamMat = new THREE.MeshBasicMaterial({
+        color: markerColor,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.85
       });
       const diamMesh = new THREE.Mesh(diamGeo, diamMat);
       diamMesh.position.y = 1.5;
@@ -777,12 +798,7 @@ export class GlobeScene {
    * Visually proving they have equal distance!
    */
   highlightPointArcs(point) {
-    while (this.arcsGroup.children.length > 0) {
-      const obj = this.arcsGroup.children[0];
-      this.arcsGroup.remove(obj);
-      if (obj.geometry) obj.geometry.dispose();
-      if (obj.material) obj.material.dispose();
-    }
+    this.disposeGroup(this.arcsGroup);
 
     if (!point || !this.locations || this.locations.length === 0) return;
 
@@ -882,18 +898,7 @@ export class GlobeScene {
   clearEquidistantGreatCircle() {
     this.stopTour();
     this.clearTourWaypoints();
-    while (this.bisectorLineGroup.children.length > 0) {
-      const obj = this.bisectorLineGroup.children[0];
-      this.bisectorLineGroup.remove(obj);
-      if (obj.geometry) obj.geometry.dispose();
-      if (obj.material) obj.material.dispose();
-      if (obj.children) {
-        obj.children.forEach(c => {
-          if (c.geometry) c.geometry.dispose();
-          if (c.material) c.material.dispose();
-        });
-      }
-    }
+    this.disposeGroup(this.bisectorLineGroup);
   }
 
   /**
@@ -915,12 +920,7 @@ export class GlobeScene {
     }
 
     // Rebuild terminator line in earthGroup model coordinates
-    while (this.terminatorGroup.children.length > 0) {
-      const obj = this.terminatorGroup.children[0];
-      this.terminatorGroup.remove(obj);
-      if (obj.geometry) obj.geometry.dispose();
-      if (obj.material) obj.material.dispose();
-    }
+    this.disposeGroup(this.terminatorGroup);
 
     const termPoints = computeSolarTerminator(subsolar, 240, this.earthRadius * 1.002);
     const vertices = termPoints.map(p => new THREE.Vector3(p.x, p.y, p.z));
@@ -1002,15 +1002,7 @@ export class GlobeScene {
 
   clearSphericalVoronoi() {
     this.isVoronoiActive = false;
-    while (this.voronoiGroup.children.length > 0) {
-      const obj = this.voronoiGroup.children[0];
-      this.voronoiGroup.remove(obj);
-      if (obj.geometry) obj.geometry.dispose();
-      if (obj.material) {
-        if (obj.material.map) obj.material.map.dispose();
-        obj.material.dispose();
-      }
-    }
+    this.disposeGroup(this.voronoiGroup);
   }
 
   setVoronoiMode(enabled, sites = null) {
@@ -1032,6 +1024,7 @@ export class GlobeScene {
       progress = 0;
       startTheta = 0;
     }
+    this.cancelFlyTo();
     this.tourProgress = Math.max(0, Math.min(1.0, progress));
     this.isTourActive = true;
     this.isAutoRotating = false;
@@ -1126,19 +1119,12 @@ export class GlobeScene {
   }
 
   clearTourWaypoints() {
-    while (this.tourBeaconGroup.children.length > 0) {
-      const b = this.tourBeaconGroup.children[0];
-      this.tourBeaconGroup.remove(b);
-      if (b.children) {
-        b.children.forEach(c => {
-          if (c.geometry) c.geometry.dispose();
-          if (c.material) c.material.dispose();
-        });
-      }
-    }
+    this.highlightedBeaconName = null;
+    this.disposeGroup(this.tourBeaconGroup);
   }
 
   highlightBeacon(name) {
+    this.highlightedBeaconName = name || null;
     this.tourBeaconGroup.children.forEach(beacon => {
       const isMatch = Boolean(name && beacon.userData && beacon.userData.waypoint && beacon.userData.waypoint.name === name);
       if (beacon.children && beacon.children.length >= 2) {
@@ -1246,6 +1232,11 @@ export class GlobeScene {
     }
   }
 
+  setCinematicMode(enabled) {
+    this.isCinematicMode = Boolean(enabled);
+    this.updateCameraViewport();
+  }
+
   /**
    * Adjust camera viewport offset to ensure the globe is centered in the open
    * visual space to the left of the right sidebar and comfortably above the bottom panel
@@ -1255,7 +1246,7 @@ export class GlobeScene {
     const h = this.container.clientHeight;
     this.camera.aspect = w / h;
 
-    if (w > 1024) {
+    if (w > 1024 && !this.isCinematicMode) {
       // Offset camera horizontally by 185px and vertically by 75px
       // This shifts the rendered 3D scene into the visible pocket above the bottom panel
       const xOffset = 185;
@@ -1269,39 +1260,77 @@ export class GlobeScene {
     this.renderer.setSize(w, h);
   }
 
+  cancelFlyTo() {
+    if (this.flyAnimationId !== null) {
+      cancelAnimationFrame(this.flyAnimationId);
+      this.flyAnimationId = null;
+    }
+  }
+
   /**
-   * Smoothly fly camera to center on a target lat/lon
-   * Takes current Earth group rotation into account so the camera flies to the exact visual location
+   * Smoothly fly camera along a spherical arc to center on a target lat/lon.
+   * Prevents clipping through the Earth and cancels any prior in-flight animation.
    */
-  flyTo(lat, lon, distance = 220) {
+  flyTo(lat, lon, distance = 220, { resumeAutoRotate = false } = {}) {
+    this.cancelFlyTo();
+
     const localTarget = latLonToVector3(lat, lon, distance);
     const worldTarget = new THREE.Vector3(localTarget.x, localTarget.y, localTarget.z);
     worldTarget.applyEuler(this.earthGroup.rotation);
 
     const startPos = this.camera.position.clone();
+    const startDist = startPos.length();
+    const endDist = worldTarget.length();
+    const startDir = startPos.clone().normalize();
+    const endDir = worldTarget.clone().normalize();
+
     const startTime = performance.now();
     const duration = 1200; // ms
 
+    // Compute spherical rotation axis & angle between startDir and endDir
+    const dotVal = THREE.MathUtils.clamp(startDir.dot(endDir), -1, 1);
+    const totalAngle = Math.acos(dotVal);
+    let rotAxis = new THREE.Vector3().crossVectors(startDir, endDir);
+    if (rotAxis.lengthSq() < 1e-8) {
+      // Antipodal or identical: pick any axis perpendicular to startDir
+      const fallback = Math.abs(startDir.y) > 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+      rotAxis.crossVectors(startDir, fallback);
+    }
+    rotAxis.normalize();
+
     // Pause auto-rotation while user is flying to a point
     this.isAutoRotating = false;
+
+    const currentDir = new THREE.Vector3();
 
     const animateFly = (now) => {
       const elapsed = now - startTime;
       const progress = Math.min(1, elapsed / duration);
       // Smooth easeInOutCubic
-      const ease = progress < 0.5 
-        ? 4 * progress * progress * progress 
+      const ease = progress < 0.5
+        ? 4 * progress * progress * progress
         : 1 - Math.pow(-2 * progress + 2, 3) / 2;
 
-      this.camera.position.lerpVectors(startPos, worldTarget, ease);
+      currentDir.copy(startDir).applyAxisAngle(rotAxis, totalAngle * ease);
+      // Gentle altitude lift mid-flight when traversing long arcs
+      const arcLift = Math.sin(ease * Math.PI) * Math.min(60, totalAngle * 22);
+      const currentDist = THREE.MathUtils.lerp(startDist, endDist, ease) + arcLift;
+
+      this.camera.position.copy(currentDir).multiplyScalar(currentDist);
+      this.controls.target.set(0, 0, 0);
       this.controls.update();
 
       if (progress < 1) {
-        requestAnimationFrame(animateFly);
+        this.flyAnimationId = requestAnimationFrame(animateFly);
+      } else {
+        this.flyAnimationId = null;
+        if (resumeAutoRotate) {
+          this.isAutoRotating = true;
+        }
       }
     };
 
-    requestAnimationFrame(animateFly);
+    this.flyAnimationId = requestAnimationFrame(animateFly);
   }
 
   initEventListeners() {
@@ -1309,8 +1338,20 @@ export class GlobeScene {
       this.updateCameraViewport();
     });
 
+    // Track pointer down coordinates so orbit drags don't trigger click events
+    this.renderer.domElement.addEventListener('pointerdown', (event) => {
+      this.pointerDownPos.x = event.clientX;
+      this.pointerDownPos.y = event.clientY;
+    });
+
     // Raycast on click to select candidate points or cities
     this.renderer.domElement.addEventListener('click', (event) => {
+      const dragDist = Math.hypot(
+        event.clientX - this.pointerDownPos.x,
+        event.clientY - this.pointerDownPos.y
+      );
+      if (dragDist > 5) return;
+
       const rect = this.renderer.domElement.getBoundingClientRect();
       this.mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
       this.mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
@@ -1509,9 +1550,10 @@ export class GlobeScene {
       }
     });
 
-    // Pause auto-rotate when user drags
+    // Pause auto-rotate and cancel flyTo when user drags
     this.controls.addEventListener('start', () => {
       this.isAutoRotating = false;
+      this.cancelFlyTo();
     });
   }
 
@@ -1534,8 +1576,8 @@ export class GlobeScene {
     const delta = Math.min(0.05, (now - (this.lastFrameTime || now)) * 0.001);
     this.lastFrameTime = now;
 
-    // Periodic Day/Night terminator update
-    if (this.isDayNightActive && now - (this.lastSolarUpdateTime || 0) > 1000) {
+    // Periodic Day/Night terminator update (every 60s — sun moves ~0.25°/min)
+    if (this.isDayNightActive && now - (this.lastSolarUpdateTime || 0) > 60000) {
       this.lastSolarUpdateTime = now;
       this.updateSolarTerminator();
     }
@@ -1644,29 +1686,17 @@ export class GlobeScene {
       }
     });
 
-    // Pulsating animation for Tour Waypoint Beacons
+    // Pulsating animation for Tour Waypoint Beacons (preserving highlight scale)
     if (this.tourBeaconGroup.children.length > 0) {
       this.tourBeaconGroup.children.forEach(b => {
         if (b.children && b.children.length >= 1) {
           const ring = b.children[0];
-          const bp = 1.0 + Math.sin(time * 3.5 + (b.userData.index || 0)) * 0.2;
+          const isHighlighted = Boolean(this.highlightedBeaconName && b.userData?.waypoint?.name === this.highlightedBeaconName);
+          const baseScale = isHighlighted ? 1.7 : 1.0;
+          const bp = baseScale + Math.sin(time * 3.5 + (b.userData.index || 0)) * (isHighlighted ? 0.25 : 0.2);
           ring.scale.set(bp, bp, 1);
         }
       });
-    }
-
-    // Live OpenStreetMap viewport fetching when zoomed in close (< 40 altitude)
-    if (altitude < 40 && (!this.lastOsmFetchTime || performance.now() - this.lastOsmFetchTime > 3000)) {
-      this.lastOsmFetchTime = performance.now();
-      this.raycaster.setFromCamera({ x: 0, y: 0 }, this.camera);
-      const hits = this.raycaster.intersectObject(this.earthMesh);
-      if (hits.length > 0) {
-        const localHit = hits[0].point.clone();
-        this.earthGroup.worldToLocal(localHit);
-        const center = vector3ToLatLon(localHit);
-        const spanDeg = Math.max(1.5, Math.min(8.0, altitude * 0.25));
-        fetchOSMPlacesForViewport(center.lat, center.lon, spanDeg).catch(() => {});
-      }
     }
 
     // Update dynamic place labels projected onto screen space
@@ -1700,7 +1730,6 @@ export class GlobeScene {
   }
 
   resetView() {
-    this.flyTo(20, 0, 330);
-    this.isAutoRotating = true;
+    this.flyTo(20, 0, 330, { resumeAutoRotate: true });
   }
 }

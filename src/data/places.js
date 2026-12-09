@@ -519,7 +519,7 @@ export async function fetchOSMPlacesForViewport(centerLat, centerLon, spanDeg = 
   try {
     const url = `https://nominatim.openstreetmap.org/search?format=json&q=city+town&bounded=1&viewbox=${lonMin},${latMax},${lonMax},${latMin}&limit=35`;
     const res = await fetch(url, {
-      headers: { 'User-Agent': 'EquiDistance-Explorer/1.0' }
+      headers: { 'Accept-Language': 'en' }
     });
     if (!res.ok) return;
     const data = await res.json();

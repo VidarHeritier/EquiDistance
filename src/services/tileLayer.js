@@ -107,7 +107,8 @@ export class DynamicTileLayer {
    * Uses ultra-fast ray-sphere sampling across the full viewport to load edge-to-edge tiles.
    */
   update(camera, earthMesh, earthGroup, altitude, transition, mapMode) {
-    if (mapMode === 'satellite' || transition < 0.04 || altitude > 125) {
+    const isExplicitMap = mapMode === 'streets' || mapMode === 'outdoors' || mapMode === 'dark' || mapMode === 'traditional';
+    if (mapMode === 'satellite' || (!isExplicitMap && (transition < 0.04 || altitude > 125))) {
       if (this.group.visible) {
         this.group.visible = false;
       }
@@ -115,7 +116,7 @@ export class DynamicTileLayer {
     }
 
     this.group.visible = true;
-    const tileOpacity = mapMode === 'traditional' ? 1.0 : transition;
+    const tileOpacity = isExplicitMap ? 1.0 : transition;
     this.currentOpacity = tileOpacity;
 
     // Apply opacity to all currently active tile meshes
@@ -238,7 +239,8 @@ export class DynamicTileLayer {
     let maxTileY = 0;
 
     // Viewport tile solver: guarantees 100% full screen coverage with safety margin while capping tile budget
-    while (targetZoom >= 4) {
+    const minZoom = isExplicitMap ? 2 : 4;
+    while (targetZoom >= minZoom) {
       n = Math.pow(2, targetZoom);
 
       const latRadMax = toRad(clampedMaxLat);
@@ -268,7 +270,7 @@ export class DynamicTileLayer {
       const totalTiles = countX * countY;
 
       // Keep active tile count between 12 and 56 for 60fps performance
-      if (totalTiles <= 56 || targetZoom <= 4) {
+      if (totalTiles <= 56 || targetZoom <= minZoom) {
         break;
       }
       targetZoom--;
@@ -373,43 +375,59 @@ export class DynamicTileLayer {
     mesh.name = `mapbox-tile-${key}`;
     this.group.add(mesh);
 
-    const texture = this.textureLoader.load(
+    const tileEntry = { mesh, texture: null, geometry, material, zoom: z };
+    this.tileCache.set(key, tileEntry);
+
+    const applyTexture = (tex) => {
+      // If tile was evicted before load completed, dispose immediately
+      if (this.tileCache.get(key) !== tileEntry) {
+        tex.dispose();
+        return;
+      }
+      if (tileEntry.texture && tileEntry.texture !== tex) {
+        tileEntry.texture.dispose();
+      }
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.generateMipmaps = true;
+      tileEntry.texture = tex;
+      material.map = tex;
+      material.opacity = this.currentOpacity !== undefined ? this.currentOpacity : opacity;
+      material.needsUpdate = true;
+    };
+
+    const loadOsmFallback = () => {
+      if (this.tileCache.get(key) !== tileEntry) return;
+      const osmTex = this.textureLoader.load(osmFallbackUrl, (t) => applyTexture(t));
+      tileEntry.texture = osmTex;
+    };
+
+    if (!MAPBOX_TOKEN) {
+      loadOsmFallback();
+      return;
+    }
+
+    tileEntry.texture = this.textureLoader.load(
       primaryUrl,
-      (tex) => {
-        tex.colorSpace = THREE.SRGBColorSpace;
-        tex.minFilter = THREE.LinearMipmapLinearFilter;
-        tex.magFilter = THREE.LinearFilter;
-        tex.generateMipmaps = true;
-        material.map = tex;
-        material.opacity = this.currentOpacity !== undefined ? this.currentOpacity : opacity;
-        material.needsUpdate = true;
-      },
+      (tex) => applyTexture(tex),
       undefined,
       () => {
+        if (this.tileCache.get(key) !== tileEntry) return;
+        if (tileEntry.texture) tileEntry.texture.dispose();
         // Fallback 1: standard 256px Mapbox tile
-        this.textureLoader.load(
+        tileEntry.texture = this.textureLoader.load(
           fallbackUrl,
-          (fbTex) => {
-            fbTex.colorSpace = THREE.SRGBColorSpace;
-            material.map = fbTex;
-            material.opacity = this.currentOpacity !== undefined ? this.currentOpacity : opacity;
-            material.needsUpdate = true;
-          },
+          (fbTex) => applyTexture(fbTex),
           undefined,
           () => {
+            if (tileEntry.texture) tileEntry.texture.dispose();
             // Fallback 2: OpenStreetMap France tile server
-            this.textureLoader.load(osmFallbackUrl, (osmTex) => {
-              osmTex.colorSpace = THREE.SRGBColorSpace;
-              material.map = osmTex;
-              material.opacity = this.currentOpacity !== undefined ? this.currentOpacity : opacity;
-              material.needsUpdate = true;
-            });
+            loadOsmFallback();
           }
         );
       }
     );
-
-    this.tileCache.set(key, { mesh, texture, geometry, material, zoom: z });
   }
 
   dispose() {

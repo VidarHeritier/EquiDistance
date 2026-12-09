@@ -2,7 +2,7 @@
  * Geocoding Service: Combines local curated world database with OpenStreetMap Nominatim
  */
 
-import { searchCities, MAJOR_CITIES } from '../data/cities.js';
+import { searchCities } from '../data/cities.js';
 
 const cache = new Map();
 
@@ -42,7 +42,7 @@ export async function searchLocations(query) {
         const country = item.address?.country || '';
         const state = item.address?.state || '';
         const cityName = item.address?.city || item.address?.town || item.address?.village || item.name;
-        
+
         return {
           name: cityName || item.display_name.split(',')[0],
           country: country || state,
@@ -56,7 +56,7 @@ export async function searchLocations(query) {
       // Merge and deduplicate
       const combined = [...localResults];
       for (const item of osmResults) {
-        const exists = combined.some(c => 
+        const exists = combined.some(c =>
           Math.abs(c.lat - item.lat) < 0.2 && Math.abs(c.lon - item.lon) < 0.2
         );
         if (!exists) {
@@ -71,7 +71,7 @@ export async function searchLocations(query) {
     // Network error or timeout, silently fallback to local results
   }
 
-  cache.set(cacheKey, localResults);
+  // Do not cache transient network failures so subsequent retries can hit OSM
   return localResults;
 }
 
@@ -97,8 +97,7 @@ export async function reverseGeocode(lat, lon) {
         const res = await fetch(url, {
           signal: controller.signal,
           headers: {
-            'Accept-Language': 'en',
-            'User-Agent': 'EquiDistance-Explorer/1.0 (https://github.com/equidistance)'
+            'Accept-Language': 'en'
           }
         });
         clearTimeout(timeoutId);
@@ -106,7 +105,7 @@ export async function reverseGeocode(lat, lon) {
         if (res.ok) {
           const data = await res.json();
           const addr = data.address || {};
-          
+
           const locality = addr.city || addr.town || addr.municipality || addr.village || addr.hamlet || addr.county || addr.island || data.name;
           const region = addr.state || addr.province || addr.county || '';
           const country = addr.country || '';
