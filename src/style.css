@@ -2516,14 +2516,20 @@ input[type="range"]::-webkit-slider-thumb:hover {
     text-align: center;
   }
 
-  /* 2. Full-bleed globe & subtle mobile vignette */
+  /* 2. Full-bleed globe & gentle, viewport-scalable mobile vignette */
   .globe-canvas-vignette {
     background:
-      radial-gradient(circle at 50% 48%, transparent 45%, rgba(2, 4, 10, 0.45) 80%, rgba(2, 4, 10, 0.8) 100%),
-      linear-gradient(to bottom, rgba(2, 4, 10, 0.75) 0%, transparent 90px, transparent calc(100% - 90px), rgba(2, 4, 10, 0.85) 100%);
+      radial-gradient(circle at 50% 48%, transparent 52%, rgba(2, 4, 10, 0.22) 82%, rgba(2, 4, 10, 0.48) 100%),
+      linear-gradient(
+        to bottom,
+        rgba(2, 4, 10, 0.52) 0%,
+        transparent clamp(48px, 10dvh, 76px),
+        transparent calc(100% - clamp(52px, 11dvh, 84px)),
+        rgba(2, 4, 10, 0.58) 100%
+      );
   }
 
-  /* Compact HUD pill tucked below header */
+  /* Compact HUD pill tucked below header; hide cleanly when header menu expands */
   .globe-hud {
     top: calc(68px + env(safe-area-inset-top));
     left: 10px;
@@ -2531,6 +2537,13 @@ input[type="range"]::-webkit-slider-thumb:hover {
     max-width: none;
     padding: 6px 10px;
     gap: 2px;
+    pointer-events: none;
+    transition: opacity 0.2s ease, visibility 0.2s ease;
+  }
+
+  .app-header.mobile-expanded ~ #globe-container .globe-hud {
+    opacity: 0;
+    visibility: hidden;
     pointer-events: none;
   }
 
@@ -2704,12 +2717,12 @@ input[type="range"]::-webkit-slider-thumb:hover {
   .matches-scroll-container {
     overflow-x: hidden;
     overflow-y: auto;
-    padding: 10px 12px 14px;
+    padding: 8px 10px 12px;
   }
 
   .matches-grid {
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
   }
 
   .match-card,
@@ -2717,6 +2730,94 @@ input[type="range"]::-webkit-slider-thumb:hover {
     min-width: 0;
     max-width: none;
     width: 100%;
+    min-height: 0;
+    max-height: none;
+  }
+
+  .match-card {
+    padding: 8px 10px;
+    gap: 5px;
+    border-radius: 10px;
+  }
+
+  .card-tags-row {
+    gap: 4px;
+  }
+
+  .card-tag,
+  .poi-badge {
+    font-size: 0.62rem;
+    padding: 1px 6px;
+  }
+
+  .card-location-name {
+    font-size: 0.84rem;
+    line-height: 1.2;
+  }
+
+  .card-poi-detail,
+  .card-coords {
+    font-size: 0.68rem;
+  }
+
+  .card-distances-breakdown {
+    padding: 5px 8px;
+    gap: 2px;
+  }
+
+  .dist-row {
+    font-size: 0.72rem;
+  }
+
+  .card-actions {
+    gap: 5px;
+  }
+
+  .card-btn {
+    padding: 5px 8px;
+    font-size: 0.72rem;
+  }
+
+  .card-icon-btn {
+    width: 28px;
+    height: 28px;
+  }
+
+  .great-circle-hero-banner {
+    padding: 10px 12px;
+    gap: 6px;
+    border-radius: 10px;
+  }
+
+  .gc-banner-badge,
+  .gc-banner-status {
+    font-size: 0.64rem;
+  }
+
+  .gc-banner-title {
+    font-size: 0.84rem;
+  }
+
+  .gc-banner-desc {
+    font-size: 0.7rem;
+    line-height: 1.3;
+  }
+
+  .gc-banner-stats {
+    font-size: 0.66rem;
+    padding: 5px 8px;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .gc-banner-actions {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .gc-banner-btn {
+    padding: 5px 9px;
+    font-size: 0.72rem;
   }
 
   /* 6. Collapsible Flyover Tour HUD on Mobile */
@@ -3171,17 +3272,39 @@ body.cinematic-mode .globe-labels-container {
   justify-content: center;
 }
 
-/* Canvas Vignette Gradient Overlay under Header & Panels */
+/* Canvas Vignette Gradient Overlay under Header & Panels (Desktop/Tablet base; mobile override lives in @media <= 768px) */
+@media (min-width: 769px) {
+  .globe-canvas-vignette {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 5;
+    background:
+      radial-gradient(circle at 45% 42%, transparent 38%, rgba(2, 4, 10, 0.42) 68%, rgba(2, 4, 10, 0.82) 100%),
+      linear-gradient(
+        to bottom,
+        rgba(2, 4, 10, 0.82) 0%,
+        rgba(2, 4, 10, 0.4) clamp(60px, 9vh, 90px),
+        transparent clamp(110px, 16vh, 165px),
+        transparent calc(100% - clamp(180px, 28vh, 310px)),
+        rgba(2, 4, 10, 0.68) calc(100% - clamp(95px, 14vh, 150px)),
+        rgba(2, 4, 10, 0.92) 100%
+      ),
+      linear-gradient(
+        to left,
+        rgba(2, 4, 10, 0.88) 0%,
+        rgba(2, 4, 10, 0.52) clamp(220px, 26vw, 380px),
+        transparent clamp(300px, 36vw, 520px)
+      ),
+      linear-gradient(to right, rgba(2, 4, 10, 0.48) 0%, transparent clamp(40px, 5vw, 80px));
+  }
+}
+
 .globe-canvas-vignette {
   position: absolute;
   inset: 0;
   pointer-events: none;
   z-index: 5;
-  background: 
-    radial-gradient(circle at 45% 42%, transparent 38%, rgba(2, 4, 10, 0.45) 68%, rgba(2, 4, 10, 0.88) 100%),
-    linear-gradient(to bottom, rgba(2, 4, 10, 0.88) 0%, rgba(2, 4, 10, 0.45) 90px, transparent 165px, transparent calc(100% - 310px), rgba(2, 4, 10, 0.72) calc(100% - 150px), rgba(2, 4, 10, 0.96) 100%),
-    linear-gradient(to left, rgba(2, 4, 10, 0.92) 0%, rgba(2, 4, 10, 0.6) 380px, transparent 520px),
-    linear-gradient(to right, rgba(2, 4, 10, 0.55) 0%, transparent 80px);
 }
 
 /* Random Preset Button */
