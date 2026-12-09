@@ -54,6 +54,7 @@ body {
   color: var(--text-primary);
   overflow: hidden;
   height: 100vh;
+  height: 100dvh;
   width: 100vw;
   user-select: none;
   -webkit-font-smoothing: antialiased;
@@ -63,6 +64,7 @@ body {
   position: relative;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
   display: flex;
   overflow: hidden;
 }
@@ -2374,6 +2376,15 @@ input[type="range"]::-webkit-slider-thumb:hover {
 }
 
 /* ==========================================================================
+   MOBILE-ONLY CONTROLS (HIDDEN ON DESKTOP)
+   ========================================================================== */
+.mobile-menu-toggle,
+.mobile-sheet-bar,
+.mobile-dock {
+  display: none;
+}
+
+/* ==========================================================================
    RESPONSIVE DESIGN
    ========================================================================== */
 @media (max-width: 1024px) {
@@ -2387,82 +2398,399 @@ input[type="range"]::-webkit-slider-thumb:hover {
 }
 
 @media (max-width: 768px) {
+  /* 1. Compact collapsible top header */
   .app-header {
+    top: max(10px, env(safe-area-inset-top));
+    left: 10px;
+    right: 10px;
     height: auto;
-    padding: 12px;
+    min-height: 50px;
+    padding: 8px 12px;
+    flex-wrap: wrap;
+    gap: 0;
+    border-radius: var(--radius-md);
+    z-index: 140;
+  }
+
+  .brand-icon {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+  }
+
+  .brand-name {
+    font-size: 1.05rem;
+  }
+
+  .brand-tagline {
+    display: none;
+  }
+
+  .mobile-menu-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: rgba(255, 255, 255, 0.07);
+    border: 1px solid var(--border-glass);
+    color: var(--text-primary);
+    border-radius: var(--radius-full);
+    padding: 6px 12px;
+    font-family: var(--font-main);
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: var(--transition-smooth);
+  }
+
+  .mobile-menu-toggle.active {
+    background: rgba(0, 240, 255, 0.18);
+    border-color: rgba(0, 240, 255, 0.55);
+    color: var(--accent-cyan);
+  }
+
+  /* Collapsed by default on mobile; expanded when user taps Controls */
+  .header-presets,
+  .header-actions {
+    display: none;
+    width: 100%;
+  }
+
+  .app-header.mobile-expanded {
+    gap: 10px;
+    padding-bottom: 12px;
+    max-height: 70dvh;
+    overflow-y: auto;
+  }
+
+  .app-header.mobile-expanded .header-presets {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: 6px 0 4px;
+    border-top: 1px solid var(--border-glass);
+    gap: 6px;
+    scrollbar-width: none;
+  }
+
+  .app-header.mobile-expanded .header-presets::-webkit-scrollbar {
+    display: none;
+  }
+
+  .app-header.mobile-expanded .preset-label {
+    display: none;
+  }
+
+  .app-header.mobile-expanded .dynamic-presets-container {
+    display: flex;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .app-header.mobile-expanded .preset-btn {
+    white-space: nowrap;
+    flex-shrink: 0;
+    font-size: 0.74rem;
+    padding: 5px 10px;
+  }
+
+  .app-header.mobile-expanded .header-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding-top: 6px;
+    border-top: 1px solid var(--border-glass);
+  }
+
+  .app-header.mobile-expanded .map-mode-selector {
+    width: 100%;
+    justify-content: space-between;
+    overflow-x: auto;
+  }
+
+  .app-header.mobile-expanded .map-mode-btn {
+    flex: 1;
+    padding: 6px 6px;
+    font-size: 0.72rem;
+    text-align: center;
+  }
+
+  /* 2. Full-bleed globe & subtle mobile vignette */
+  .globe-canvas-vignette {
+    background:
+      radial-gradient(circle at 50% 48%, transparent 45%, rgba(2, 4, 10, 0.45) 80%, rgba(2, 4, 10, 0.8) 100%),
+      linear-gradient(to bottom, rgba(2, 4, 10, 0.75) 0%, transparent 90px, transparent calc(100% - 90px), rgba(2, 4, 10, 0.85) 100%);
+  }
+
+  /* Compact HUD pill tucked below header */
+  .globe-hud {
+    top: calc(68px + env(safe-area-inset-top));
+    left: 10px;
+    right: 10px;
+    max-width: none;
+    padding: 6px 10px;
+    gap: 2px;
+    pointer-events: none;
+  }
+
+  .hud-status {
+    font-size: 0.7rem;
+  }
+
+  .hud-coords {
+    font-size: 0.68rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* 3. Collapsible Bottom Dock */
+  .mobile-dock {
+    display: flex;
+    position: fixed;
+    left: 10px;
+    right: 10px;
+    bottom: max(10px, env(safe-area-inset-bottom));
+    height: 50px;
+    padding: 5px;
+    gap: 6px;
+    z-index: 150;
+    border-radius: var(--radius-full);
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .mobile-dock-btn {
+    flex: 1;
+    height: 100%;
+    border: 1px solid transparent;
+    border-radius: var(--radius-full);
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: var(--font-main);
+    font-size: 0.78rem;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    cursor: pointer;
+    transition: var(--transition-smooth);
+    padding: 0 8px;
+  }
+
+  .mobile-dock-btn.active {
+    background: rgba(0, 240, 255, 0.16);
+    border-color: rgba(0, 240, 255, 0.45);
+    color: var(--accent-cyan);
+    box-shadow: 0 0 12px rgba(0, 240, 255, 0.2);
+  }
+
+  .mobile-dock-badge {
+    font-size: 0.68rem;
+    font-family: var(--font-mono);
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--text-primary);
+    padding: 1px 6px;
+    border-radius: var(--radius-full);
+  }
+
+  .mobile-dock-btn.active .mobile-dock-badge {
+    background: rgba(0, 240, 255, 0.25);
+    color: var(--accent-cyan);
+  }
+
+  /* 4. Collapsible Cities & Distance Bottom Sheet */
+  .sidebar-panel {
+    position: fixed;
+    top: auto;
+    left: 10px;
+    right: 10px;
+    bottom: calc(68px + env(safe-area-inset-bottom));
+    width: auto;
+    max-height: 62dvh;
+    z-index: 130;
+    padding: 12px 14px 16px;
+    border-radius: var(--radius-lg);
+    transform: translateY(calc(100% + 80px));
+    opacity: 0;
+    pointer-events: none;
+    transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s ease;
+  }
+
+  .sidebar-panel.mobile-open {
+    transform: translateY(0);
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .mobile-sheet-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 10px;
+    margin-bottom: 10px;
+    border-bottom: 1px solid var(--border-glass);
+    position: relative;
+  }
+
+  .mobile-sheet-handle {
+    position: absolute;
+    top: -4px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 36px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.22);
+  }
+
+  .mobile-sheet-title {
+    font-size: 0.84rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    letter-spacing: 0.02em;
+  }
+
+  .mobile-sheet-close {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    border: 1px solid var(--border-glass);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text-secondary);
+    font-size: 1.1rem;
+    line-height: 1;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* 5. Collapsible Matching Results Bottom Sheet */
+  .bottom-panel {
+    display: flex;
+    position: fixed;
+    left: 10px;
+    right: 10px;
+    bottom: calc(68px + env(safe-area-inset-bottom));
+    height: auto;
+    max-height: 62dvh;
+    z-index: 130;
+    border-radius: var(--radius-lg);
+    transform: translateY(calc(100% + 80px));
+    opacity: 0;
+    pointer-events: none;
+    transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s ease;
+  }
+
+  .bottom-panel.mobile-open {
+    transform: translateY(0);
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .bottom-panel-header {
+    padding: 10px 12px;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .stats-summary {
+    display: none;
+  }
+
+  .matches-scroll-container {
+    overflow-x: hidden;
+    overflow-y: auto;
+    padding: 10px 12px 14px;
+  }
+
+  .matches-grid {
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .match-card,
+  .great-circle-hero-banner {
+    min-width: 0;
+    max-width: none;
+    width: 100%;
+  }
+
+  /* 6. Collapsible Flyover Tour HUD on Mobile */
+  .tour-hud {
+    position: fixed;
+    top: auto;
+    left: 10px;
+    right: 10px;
+    bottom: calc(68px + env(safe-area-inset-bottom));
+    transform: translateY(calc(100% + 80px));
+    width: auto;
+    max-width: none;
+    padding: 10px 12px;
+    z-index: 135;
+    opacity: 0;
+    pointer-events: none;
+    transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s ease;
+  }
+
+  .tour-hud.mobile-open {
+    transform: translateY(0);
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .tour-hud-top {
     flex-wrap: wrap;
     gap: 8px;
   }
 
-  .header-presets {
-    display: none;
+  .tour-hud-actions {
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 6px;
   }
 
-  .sidebar-panel {
-    position: absolute;
-    top: auto;
-    bottom: 20px;
-    right: 12px;
-    left: 12px;
-    width: auto;
-    max-height: 40vh;
+  /* 7. Mobile-friendly Modals & Toasts */
+  .modal-card,
+  .waypoints-modal-card {
+    width: calc(100vw - 20px);
+    max-height: 86dvh;
+    padding: 14px;
   }
 
-  .bottom-panel {
-    display: none;
+  .waypoints-modal-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
   }
-}
 
-/* ==========================================================================
-   EASTER EGG: MOON IN BACKGROUND
-   ========================================================================== */
+  .waypoints-toolbar-actions {
+    width: 100%;
+    flex-direction: column;
+    gap: 8px;
+  }
 
-.easter-egg-moon {
-  position: absolute;
-  top: 215px;
-  left: 40px;
-  z-index: 1;
-  display: block;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.35s ease, transform 0.1s linear;
-}
+  #btn-modal-export-toggle,
+  #btn-start-tour-from-modal {
+    min-width: 0;
+    width: 100%;
+  }
 
-.moon-disk {
-  position: relative;
-  width: 140px;
-  height: 140px;
-  border-radius: 50%;
-  overflow: visible;
-  cursor: pointer;
-  user-select: none;
-  background: transparent;
-  box-shadow: none;
-}
+  .waypoints-cards-grid {
+    grid-template-columns: 1fr;
+  }
 
-.moon-texture {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  border-radius: 50%;
-  display: block;
-  mix-blend-mode: screen; /* Seamlessly eliminates any black square/edges into the sky */
-  filter: contrast(1.1) brightness(1.05);
-  box-shadow: none;
-  border: none;
-}
-
-.moon-terminator-canvas {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  border-radius: 50%;
-  pointer-events: none;
-}
-
-.moon-glow-rim {
-  display: none;
+  .toast-notification {
+    top: calc(68px + env(safe-area-inset-top));
+    max-width: calc(100vw - 24px);
+    text-align: center;
+    font-size: 0.8rem;
+    padding: 8px 16px;
+  }
 }
 
 /* ==========================================================================
@@ -2473,6 +2801,7 @@ body.cinematic-mode .sidebar-panel,
 body.cinematic-mode .bottom-panel,
 body.cinematic-mode .tour-hud,
 body.cinematic-mode .globe-hud,
+body.cinematic-mode .mobile-dock,
 body.cinematic-mode .map-legend-dock,
 body.cinematic-mode .globe-labels-container {
   opacity: 0 !important;

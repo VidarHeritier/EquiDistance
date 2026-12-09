@@ -81,9 +81,6 @@ export class GlobeScene {
     this.tourData = null; // { u, v, normal, waypoints, cityA, cityB }
     this.onTourUpdate = null;
 
-    // Easter Eggs State (Moon in background)
-    this.moonEl = null;
-
     this.raycaster = new THREE.Raycaster();
     this.raycaster.params.Line = { threshold: 3.5 };
     this.mouse = new THREE.Vector2();
@@ -96,7 +93,6 @@ export class GlobeScene {
     this.createEarth();
     this.createAtmosphere();
     this.initEventListeners();
-    this.initEasterEggs();
     this.animate = this.animate.bind(this);
     this.animate();
 
@@ -140,6 +136,7 @@ export class GlobeScene {
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.05;
+    this.controls.enablePan = false;
     this.controls.minDistance = 100.25;
     this.controls.maxDistance = 1200;
     this.controls.rotateSpeed = 0.6;
@@ -1035,6 +1032,7 @@ export class GlobeScene {
 
   pauseTour() {
     this.isTourActive = false;
+    this.recenterOrbitTarget();
   }
 
   resumeTour() {
@@ -1048,9 +1046,19 @@ export class GlobeScene {
     this.isTourActive = false;
     this.tourProgress = 0.0;
     this.highlightBeacon(null);
+    this.recenterOrbitTarget();
     if (this.onTourUpdate) {
       this.onTourUpdate(0.0, null, false);
     }
+  }
+
+  /**
+   * Ensures OrbitControls always pivots around Earth's center (0, 0, 0)
+   */
+  recenterOrbitTarget() {
+    this.controls.target.set(0, 0, 0);
+    this.camera.lookAt(0, 0, 0);
+    this.controls.update();
   }
 
   setTourSpeed(speed) {
@@ -1189,7 +1197,6 @@ export class GlobeScene {
 
     this.camera.position.copy(camLocal);
     this.camera.lookAt(targetLocal);
-    this.controls.target.copy(targetLocal);
   }
 
   findClosestTourWaypoint(theta) {
@@ -1214,22 +1221,6 @@ export class GlobeScene {
     }
     this.highlightBeacon(null);
     return null;
-  }
-
-  /**
-   * Initialize Easter Egg: Moon in the background (upper left)
-   */
-  initEasterEggs() {
-    this.moonEl = document.getElementById('easter-egg-moon');
-
-    // Prevent any click or drag on the moon from shifting or rotating the globe
-    if (this.moonEl) {
-      ['pointerdown', 'mousedown', 'touchstart', 'click'].forEach(evt => {
-        this.moonEl.addEventListener(evt, e => {
-          e.stopPropagation();
-        });
-      });
-    }
   }
 
   setCinematicMode(enabled) {
@@ -1550,10 +1541,16 @@ export class GlobeScene {
       }
     });
 
-    // Pause auto-rotate and cancel flyTo when user drags
+    // Pause auto-rotate, cancel flyTo, and recenter orbit target when user interacts
     this.controls.addEventListener('start', () => {
       this.isAutoRotating = false;
       this.cancelFlyTo();
+      if (this.isTourActive) {
+        this.isTourActive = false;
+        this.controls.target.set(0, 0, 0);
+      } else if (this.controls.target.lengthSq() > 1e-6) {
+        this.controls.target.set(0, 0, 0);
+      }
     });
   }
 
@@ -1586,17 +1583,6 @@ export class GlobeScene {
     const cameraDist = this.camera.position.length();
     const altitude = Math.max(0.2, cameraDist - this.earthRadius);
 
-    // Easter Egg: Moon visibility and perspective scaling when zooming out into deep space
-    if (this.moonEl) {
-      const moonT = THREE.MathUtils.clamp((altitude - 200) / 100, 0, 1);
-      this.moonEl.style.opacity = moonT;
-      this.moonEl.style.pointerEvents = moonT > 0.4 ? 'auto' : 'none';
-      // Scale moon according to zoom altitude so it recedes / advances naturally in deep space
-      const scale = THREE.MathUtils.clamp(0.55 + ((altitude - 200) / 600) * 0.55, 0.45, 1.15);
-      this.moonEl.style.transform = `scale(${scale.toFixed(3)})`;
-      this.moonEl.style.transformOrigin = 'center center';
-    }
-
     // Dynamic transition into Traditional Cartographic Map with smoothstep easing
     const linearRatio = THREE.MathUtils.clamp((130 - altitude) / 80, 0.0, 1.0);
     const smoothRatio = THREE.MathUtils.smoothstep(linearRatio, 0.0, 1.0);
@@ -1611,6 +1597,7 @@ export class GlobeScene {
         this.tourProgress = 1.0;
         this.isTourActive = false;
         this.updateTourCamera(Math.PI * 2);
+        this.recenterOrbitTarget();
         if (this.onTourUpdate) {
           this.onTourUpdate(1.0, null, true);
         }
@@ -1702,7 +1689,10 @@ export class GlobeScene {
     // Update dynamic place labels projected onto screen space
     this.updatePlaceLabels(altitude, transition);
 
-    this.controls.update();
+    // Only run OrbitControls update when not in active flyover tour so tour lookAt isn't overridden
+    if (!this.isTourActive) {
+      this.controls.update();
+    }
     this.renderer.render(this.scene, this.camera);
   }
 

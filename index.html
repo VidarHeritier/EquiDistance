@@ -30,6 +30,16 @@
           </div>
         </div>
 
+        <!-- Mobile-only Header Controls Toggle -->
+        <button id="btn-mobile-menu" class="mobile-menu-toggle" aria-expanded="false" aria-label="Toggle Menu & Controls">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="4" y1="6" x2="20" y2="6"></line>
+            <line x1="4" y1="12" x2="20" y2="12"></line>
+            <line x1="4" y1="18" x2="20" y2="18"></line>
+          </svg>
+          <span>Controls</span>
+        </button>
+
         <!-- Dynamic Random Presets (2 with 2 cities, 2 with 3 cities generated on each reload) -->
         <div class="header-presets" id="header-presets">
           <span class="preset-label">Presets:</span>
@@ -202,17 +212,15 @@
           </div>
         </div>
 
-        <!-- Easter Egg 1: High-Res Full Moon -->
-        <div id="easter-egg-moon" class="easter-egg-moon" title="The Moon">
-          <div class="moon-disk" id="moon-disk-btn">
-            <img id="moon-img" src="/textures/moon-highres.jpg" alt="High-Res Full Moon" class="moon-texture" />
-            <div class="moon-glow-rim"></div>
-          </div>
-        </div>
       </main>
 
       <!-- RIGHT HAND SIDEBAR: SEARCH, LOCATIONS (2-10) & DISTANCE -->
       <aside id="sidebar-panel" class="sidebar-panel glass-panel">
+        <div class="mobile-sheet-bar">
+          <span class="mobile-sheet-handle"></span>
+          <span class="mobile-sheet-title">Cities &amp; Distance</span>
+          <button id="btn-close-mobile-sidebar" class="mobile-sheet-close" aria-label="Collapse panel">&times;</button>
+        </div>
         <div class="sidebar-section">
           <div class="section-header">
             <div class="section-title-wrap">
@@ -498,6 +506,32 @@
           </div>
         </div>
       </section>
+
+      <!-- MOBILE COLLAPSIBLE BOTTOM DOCK -->
+      <nav id="mobile-dock" class="mobile-dock glass-panel" aria-label="Mobile Panel Navigation">
+        <button id="btn-mobile-cities" class="mobile-dock-btn" aria-expanded="false">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
+            <circle cx="12" cy="10" r="3"></circle>
+          </svg>
+          <span>Cities</span>
+          <span id="mobile-cities-badge" class="mobile-dock-badge">2/10</span>
+        </button>
+        <button id="btn-mobile-results" class="mobile-dock-btn" aria-expanded="false">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="10"></circle>
+            <circle cx="12" cy="12" r="3"></circle>
+          </svg>
+          <span>Matches</span>
+          <span id="mobile-results-badge" class="mobile-dock-badge">0</span>
+        </button>
+        <button id="btn-mobile-tour" class="mobile-dock-btn hidden" aria-expanded="false">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor">
+            <polygon points="5 3 19 12 5 21 5 3"></polygon>
+          </svg>
+          <span>Tour</span>
+        </button>
+      </nav>
 
       <!-- INFO MODAL (Spherical Geometry & Math) -->
       <div id="info-modal" class="modal-overlay hidden" role="dialog" aria-modal="true">

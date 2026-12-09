@@ -272,6 +272,18 @@ class AppController {
     this.btnModalExportToggle = document.getElementById('btn-modal-export-toggle');
     this.modalExportMenu = document.getElementById('modal-export-menu');
 
+    // Mobile Collapsible Controls & Dock
+    this.appHeader = document.querySelector('.app-header');
+    this.sidebarPanel = document.getElementById('sidebar-panel');
+    this.btnMobileMenu = document.getElementById('btn-mobile-menu');
+    this.btnCloseMobileSidebar = document.getElementById('btn-close-mobile-sidebar');
+    this.btnMobileCities = document.getElementById('btn-mobile-cities');
+    this.btnMobileResults = document.getElementById('btn-mobile-results');
+    this.btnMobileTour = document.getElementById('btn-mobile-tour');
+    this.mobileCitiesBadge = document.getElementById('mobile-cities-badge');
+    this.mobileResultsBadge = document.getElementById('mobile-results-badge');
+    this.activeMobilePanel = null; // null | 'menu' | 'cities' | 'results' | 'tour'
+
     // Tooltip interaction state
     this.isMouseOverTooltip = false;
     this.tooltipHideTimer = null;
@@ -648,10 +660,45 @@ class AppController {
       this.solveAutoEquidistant();
     });
 
-    // Bottom Panel Collapse Toggle
+    // Bottom Panel Collapse Toggle (desktop collapse / mobile close sheet)
     this.btnToggleBottom.addEventListener('click', () => {
-      this.bottomPanel.classList.toggle('collapsed');
+      if (window.innerWidth <= 768) {
+        this.setMobilePanel(null);
+      } else {
+        this.bottomPanel.classList.toggle('collapsed');
+      }
     });
+
+    // Mobile Collapsible Drawers & Header Menu
+    if (this.btnMobileMenu) {
+      this.btnMobileMenu.addEventListener('click', () => {
+        this.setMobilePanel(this.activeMobilePanel === 'menu' ? null : 'menu');
+      });
+    }
+    if (this.btnCloseMobileSidebar) {
+      this.btnCloseMobileSidebar.addEventListener('click', () => this.setMobilePanel(null));
+    }
+    if (this.btnMobileCities) {
+      this.btnMobileCities.addEventListener('click', () => {
+        this.setMobilePanel(this.activeMobilePanel === 'cities' ? null : 'cities');
+      });
+    }
+    if (this.btnMobileResults) {
+      this.btnMobileResults.addEventListener('click', () => {
+        this.setMobilePanel(this.activeMobilePanel === 'results' ? null : 'results');
+      });
+    }
+    if (this.btnMobileTour) {
+      this.btnMobileTour.addEventListener('click', () => {
+        this.setMobilePanel(this.activeMobilePanel === 'tour' ? null : 'tour');
+      });
+    }
+
+    // Default Legend to collapsed on mobile so the Cities drawer stays compact
+    if (window.innerWidth <= 768 && this.legendSection && !this.legendSection.classList.contains('collapsed')) {
+      this.legendSection.classList.add('collapsed');
+      if (this.legendStatusText) this.legendStatusText.textContent = 'Show';
+    }
 
     // Map Legend Collapse Toggle (click + keyboard Enter/Space)
     if (this.legendToggleBtn && this.legendSection) {
@@ -669,6 +716,41 @@ class AppController {
           toggleLegend();
         }
       });
+    }
+  }
+
+  setMobilePanel(panel) {
+    this.activeMobilePanel = panel;
+    const isMenu = panel === 'menu';
+    const isCities = panel === 'cities';
+    const isResults = panel === 'results';
+    const isTour = panel === 'tour';
+
+    if (this.appHeader) this.appHeader.classList.toggle('mobile-expanded', isMenu);
+    if (this.btnMobileMenu) {
+      this.btnMobileMenu.classList.toggle('active', isMenu);
+      this.btnMobileMenu.setAttribute('aria-expanded', String(isMenu));
+    }
+
+    if (this.sidebarPanel) this.sidebarPanel.classList.toggle('mobile-open', isCities);
+    if (this.btnMobileCities) {
+      this.btnMobileCities.classList.toggle('active', isCities);
+      this.btnMobileCities.setAttribute('aria-expanded', String(isCities));
+    }
+
+    if (this.bottomPanel) {
+      this.bottomPanel.classList.toggle('mobile-open', isResults);
+      if (isResults) this.bottomPanel.classList.remove('collapsed');
+    }
+    if (this.btnMobileResults) {
+      this.btnMobileResults.classList.toggle('active', isResults);
+      this.btnMobileResults.setAttribute('aria-expanded', String(isResults));
+    }
+
+    if (this.tourHud) this.tourHud.classList.toggle('mobile-open', isTour);
+    if (this.btnMobileTour) {
+      this.btnMobileTour.classList.toggle('active', isTour);
+      this.btnMobileTour.setAttribute('aria-expanded', String(isTour));
     }
   }
 
@@ -909,6 +991,7 @@ class AppController {
 
   renderCitiesList() {
     this.locationsBadge.textContent = `${this.locations.length} / 10`;
+    if (this.mobileCitiesBadge) this.mobileCitiesBadge.textContent = `${this.locations.length}/10`;
     this.citiesList.innerHTML = '';
 
     this.locations.forEach((city, index) => {
@@ -970,12 +1053,18 @@ class AppController {
       this.stopGreatCircleTour();
       this.globe.clearEquidistantGreatCircle();
       if (this.tourHud) this.tourHud.classList.add('hidden');
+    if (this.btnMobileTour) this.btnMobileTour.classList.add('hidden');
+    if (this.activeMobilePanel === 'tour') this.setMobilePanel(null);
+      if (this.btnMobileTour) this.btnMobileTour.classList.add('hidden');
+      if (this.activeMobilePanel === 'tour') this.setMobilePanel(null);
     } else {
       const circleData = this.globe.showEquidistantGreatCircle(this.locations[0], this.locations[1]);
       this.equidistantGreatCircleActive = true;
       this.equidistantGreatCircleData = circleData;
       this.computeGreatCircleWaypoints(this.locations[0], this.locations[1], circleData);
       if (this.tourHud) this.tourHud.classList.remove('hidden');
+      if (this.btnMobileTour) this.btnMobileTour.classList.remove('hidden');
+      if (this.btnMobileTour) this.btnMobileTour.classList.remove('hidden');
     }
 
     // 1. If 3 locations: compute exact spherical circumcenters (poles)
@@ -1031,6 +1120,7 @@ class AppController {
       this.equidistantGreatCircleData = circleData;
       this.computeGreatCircleWaypoints(loc1, loc2, circleData);
       if (this.tourHud) this.tourHud.classList.remove('hidden');
+      if (this.btnMobileTour) this.btnMobileTour.classList.remove('hidden');
 
       // Minimum equidistant distance is at the midpoint between the two locations
       const dMid = haversineDistance(
@@ -1059,6 +1149,8 @@ class AppController {
     this.stopGreatCircleTour();
     this.globe.clearEquidistantGreatCircle();
     if (this.tourHud) this.tourHud.classList.add('hidden');
+    if (this.btnMobileTour) this.btnMobileTour.classList.add('hidden');
+    if (this.activeMobilePanel === 'tour') this.setMobilePanel(null);
 
     let targetDist = null;
 
@@ -1105,6 +1197,7 @@ class AppController {
     this.matchesList.innerHTML = '';
     const totalCount = (this.circumcenters ? this.circumcenters.length : 0) + this.candidates.length;
     this.matchesCountBadge.textContent = `${totalCount} Found`;
+    if (this.mobileResultsBadge) this.mobileResultsBadge.textContent = String(totalCount);
 
     // Render Stats Summary
     this.statsSummary.innerHTML = '';
@@ -1326,6 +1419,7 @@ class AppController {
 
       const totalItems = 2 + this.candidates.length + (gc.sampleCoords ? Math.min(4, gc.sampleCoords.length) : 0);
       this.matchesCountBadge.textContent = `${totalItems} Solutions on Line`;
+      if (this.mobileResultsBadge) this.mobileResultsBadge.textContent = String(totalItems);
       return;
     }
 
@@ -1462,6 +1556,7 @@ class AppController {
     }
 
     card.querySelector('.fly-card-btn').addEventListener('click', () => {
+      if (window.innerWidth <= 768) this.setMobilePanel(null);
       this.globe.flyTo(lat, lon, 155);
       this.globe.highlightPointArcs(pointObj);
       this.hudCoords.textContent = `${formatCoordinates(lat, lon)} • ${placeTitle}`;
@@ -1775,6 +1870,7 @@ class AppController {
     if (this.tourPauseIcon) this.tourPauseIcon.classList.remove('hidden');
     if (this.tourPlayText) this.tourPlayText.textContent = 'Pause Tour';
     if (this.tourHud) this.tourHud.classList.remove('hidden');
+    if (window.innerWidth <= 768) this.setMobilePanel('tour');
     if (this.tourOrbitStatus) this.tourOrbitStatus.textContent = '360° Great Circle Orbit';
     if (this.tourWaypointSpotlight) this.tourWaypointSpotlight.classList.add('hidden');
 
